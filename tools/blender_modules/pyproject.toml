@@ -1,0 +1,16 @@
+[project]
+name = "blender-modules"
+version = "5.3.0"
+description = "Stand-ins for the modules that only exist inside Blender: they say so when they are imported outside"
+requires-python = ">=3.13,<3.14"
+
+[build-system]
+requires = ["uv_build>=0.8.14,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = ["bpy", "bmesh", "bpy_extras", "mathutils"]
+module-root = ""
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "**/*.py" }]
