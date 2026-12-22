@@ -1,0 +1,147 @@
+[project]
+name = "light-equals-one"
+version = "1.0.0"
+description = "Op. 5.6: an unofficial fan work for Claude Opus 5.6, every frame written in code"
+readme = "README.md"
+license = "MIT AND OFL-1.1"
+license-files = ["LICENSE", "char/NOTICE.md", "comp/fonts/OFL.txt"]
+authors = [
+  { name = "DICE_LAB" },
+]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "fonttools>=4.69.1",
+  "glcontext>=3.3.0",
+  "matplotlib>=3.11.2",
+  "moderngl>=5.13.0",
+  "numba>=0.68.1",
+  "numpy>=2.5.5",
+  "opencv-python>=5.1.0.95",
+  "openexr>=3.5.5",
+  "pillow>=13.0.0",
+  "scikit-image>=0.26.0",
+  "scipy>=1.18.1",
+  "skia-python>=144.1",
+  "warp-lang>=1.20.1",
+]
+
+[dependency-groups]
+dev = [
+  { include-group = "lint" },
+  { include-group = "music" },
+  { include-group = "test" },
+]
+lint = [
+  "blender-modules",
+  "fake-bpy-module-latest>=20261224",
+  "ruff>=0.17.8",
+  "scipy-stubs>=1.18.1.3",
+]
+# tools/music: what the film knows about the beat; demucs runs as a program of its own (uvx)
+music = [
+  "librosa>=1.1.0",
+  "soundfile>=0.14.0",
+]
+test = [
+  "pytest>=9.2.0",
+  "rapidocr-onnxruntime>=1.4.4",
+]
+# for the Python inside Blender 5.3; `uv run film setup` puts them into tools/bpylibs
+blender = [
+  "glcontext>=3.3.0",
+  "moderngl>=5.13.0",
+  "pillow>=13.0.0",
+  "scipy>=1.18.1",
+  "skia-python>=144.1",
+]
+
+[project.urls]
+Repository = "https://github.com/DICE-LAB-SYX/light-equals-one"
+
+[project.scripts]
+film = "tools.cli:main"
+lint = "tools.cli:lint"
+fix = "tools.cli:fix"
+
+[build-system]
+requires = ["uv_build>=0.8.14,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+blender-modules = { path = "tools/blender_modules" }
+
+[tool.uv]
+link-mode = "copy"
+default-groups = ["dev"]
+
+[tool.uv.build-backend]
+module-name = "tools"
+module-root = ""
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+extend-exclude = ["tools/bpylibs"]
+
+[tool.ruff.lint]
+select = [
+  "F",      # Pyflakes
+  "I",      # isort
+  "W",      # pycodestyle warnings
+  "E",      # pycodestyle errors
+  "UP",     # pyupgrade
+  "ASYNC",  # flake8-async
+  "C4",     # flake8-comprehensions
+  "T10",    # flake8-debugger
+  "T20",    # flake8-print
+  "PYI",    # flake8-pyi
+  "PT",     # flake8-pytest-style
+  "Q",      # flake8-quotes
+  "RUF",    # Ruff-specific rules
+  "TID251", # flake8-tidy-imports: banned-api, keeps the layers apart
+]
+ignore = [
+  "E501",   # line-too-long
+  "E402",   # module-import-not-at-top-of-file
+  "UP037",  # quoted-annotation
+  "RUF001", # ambiguous-unicode-character-string
+  "RUF002", # ambiguous-unicode-character-docstring
+  "RUF003", # ambiguous-unicode-character-comment
+]
+exclude = ["**/*.pyi"]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/**" = ["TID251"]
+"tests/**" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"tools".msg = "common, char, blender, fx and comp must not import tools; move the shared code down to common instead."
+"tests".msg = "only the tests know the tests."
+
+[tool.ruff.lint.isort]
+case-sensitive = true
+force-sort-within-sections = true
+combine-as-imports = true
+order-by-type = true
+relative-imports-order = "closest-to-furthest"
+section-order = ["future", "standard-library", "first-party", "local-folder", "third-party"]
+
+[tool.ruff.lint.flake8-pytest-style]
+fixture-parentheses = false
+mark-parentheses = false
+
+[tool.basedpyright]
+typeCheckingMode = "all"
+reportAny = false
+include = ["common/", "blender/", "char/", "fx/", "comp/", "tools/", "tests/"]
+exclude = [
+  "**/__pycache__",
+  "**/*.pyi",
+  "tools/bpylibs",
+  "**/_cache",
+]
+ignore = []
+pythonVersion = "3.13"
+
+[tool.pytest.ini_options]
+addopts = "-ra"
