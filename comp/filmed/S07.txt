@@ -1,0 +1,206 @@
+"""S07 筑城 (474-743, bars 11-16): one take, one spiral round the walking heroine while the cathedral rises. Beat sheet: docs/S07_beats.md"""
+import sys, pathlib; ROOT=pathlib.Path(__file__).resolve().parents[2].as_posix(); sys.path[:0]=[ROOT+'/blender/lib',ROOT+'/blender/shots']
+from shot import *
+import numpy as np
+from scipy.interpolate import CubicSpline
+import cathedral as C
+S=Shot('S07',474,743,spp=44,vol_bounces=0,bounces=3,mblur='--nomb' not in O.args(),shutter=.42)
+import toon; toon.MORE['silk']=0.6          # her hair is lit from the side or from behind: every thread catches the light by itself (hairlook.py)
+T_=C.TIMELINE
+# ---------------------------------------------------------------- her way: one long step on every beat; on f654 her foot comes down exactly in the middle of the sun flower of the floor
+import gait; STEP=.66; V0=STEP/11.25; Y0=C.FLOOR_C-gait.MARCH.LEAD*STEP-V0*(654-474)
+def her_y(f): return Y0+V0*(f-474)
+# ---------------------------------------------------------------- camera: frame, azimuth round her, radius, height, lens, anchor (x,y offset,z), picture position of the anchor, roll
+K=[(474, -90,4.6,.55,20,(0,0,1.55),.00,.14,0),
+(485, -92.5,4.5,.48,20,(0,0,1.55),.00,.13,0),
+(496, -97,4.35,.44,20,(0,0,1.55),-.02,.06,0),
+(508,-104,4.2,.42,19.5,(0,0,1.52),-.05,-.08,0),
+(519,-113,4.0,.42,18.5,(0,0,1.50),.00,-.36,0),
+(530,-126,3.75,.45,17.5,(0,0,1.50),.09,-.56,0),
+(541,-143,3.35,.60,20,(0,0,1.50),.13,-.42,0),
+(553,-165,2.65,.95,33,(0,0,1.54),.14,.02,0),
+(564,-187,2.20,1.19,49,(0,0,1.56),.10,.15,0),
+(575,-203,2.02,1.24,55,(0,0,1.56),.05,.18,0),
+(586,-215,1.98,1.23,56,(0,0,1.56),.00,.18,0),
+(598,-227,2.02,1.15,51,(0,0,1.56),-.02,.14,0),
+(609,-242,2.08,.95,36,(0,0,1.54),.00,.02,0),
+(620,-257,2.12,.76,24,(0,0,1.54),.00,-.18,0),
+(631,-270,2.20,.68,18.5,(0,0,1.54),.00,-.32,0),
+(643,-291,3.0,.80,17.5,(0,0,1.50),.03,-.40,0),
+(654,-318,6.0,1.9,19,(0,0,1.20),.05,-.30,0)]
+# the flight, in world metres: out of the nave between piers 6 and 7, down the side aisle, back in between 4 and 3. Piers hide her on 676 and 688; the last one uncovers the sun on 699
+K+=[(f,(x,y),z,l,an,nx_,ny_,ro) for f,x,y,z,l,an,nx_,ny_,ro in (
+(659, 8.0,128.0,2.9,19.5,(0,0,1.15),.05,-.18,0),
+(664,12.5,126.6,4.0,20,(0,0,1.10),.04,-.10,0),
+(669,16.4,121.5,5.0,20,(0,0,1.10),.02,-.14,1.2),
+(675,19.2,113.0,6.0,20,(0,0,1.10),.00,-.22,2.4),
+(680.5,19.8,102.6,7.0,19.6,(0,0,1.05),-.01,-.31,2.6),
+(686,18.6,92.2,8.0,19,(0,0,1.0),-.02,-.40,2.0),
+(691,16.0,84.2,8.8,18.4,(0,0,.95),-.02,-.47,1.2),
+(697,11.6,77.7,9.7,17.7,(0,0,.90),.00,-.545,.5),
+(703, 7.1,74.7,10.4,17.1,(0,0,.88),.00,-.59,.1),
+(709, 3.8,73.9,10.9,16.8,(0,0,.86),.00,-.62,0),
+(716, 1.4,73.7,11.2,16.65,(0,0,.86),.00,-.638,0),
+(724, .25,73.75,11.42,16.6,(0,0,.86),.00,-.648,0),
+(733, .0,73.8,11.5,16.6,(0,0,.86),.00,-.65,0),
+(746, .0,73.7,11.54,16.6,(0,0,.86),.00,-.65,0))]
+def _polar(K):
+    """keys of the flight -> azimuth (unwrapped, always clockwise) and radius round her"""
+    out=[]
+    for k in K:
+        if isinstance(k[1],tuple): x,y=k[1]; dy=y-her_y(k[0]); a=math.degrees(math.atan2(dy,x)); a-=360*math.ceil((a-out[-1][1]-1)/360); k=(k[0],a,math.hypot(x,dy),*k[2:])
+        out.append(k)
+    return out
+K=_polar(K)
+_cs={}
+def cam_state(f):
+    if 's' not in _cs: _cs['s']=CubicSpline(np.array([k[0] for k in K],float),np.array([[k[1],math.log(k[2]),math.log(k[3]),math.log(k[4]),*k[5],k[6],k[7],k[8]] for k in K]),bc_type='natural')
+    a,lr,lz,ll,ax,ay,az,nx_,ny_,ro=_cs['s'](max(470.,min(749.,f))); r=math.exp(lr); a=math.radians(a); y=her_y(f); return Vector((r*math.cos(a),y+r*math.sin(a),math.exp(lz))),Vector((ax,y+ay,az)),math.exp(ll),nx_,ny_,ro
+def frame_rot(pos,anchor,lens,nx_,ny_,roll,asp=2560/1072,sw=36.0):
+    """rotation that puts `anchor` at the picture position (-1..1, -1..1), horizon level before roll"""
+    d=anchor-pos; az=math.atan2(d.y,d.x); el=math.atan2(d.z,math.hypot(d.x,d.y)); tx=nx_*sw/2/lens; ty=ny_*sw/2/asp/lens; n=math.sqrt(1+tx*tx+ty*ty); p=math.asin(max(-1,min(1,math.sin(el)*n/math.hypot(1,ty))))-math.atan2(ty,1); w=az+math.atan2(tx,math.cos(p)-ty*math.sin(p))
+    return Quaternion((0,0,1),w-math.pi/2)@Quaternion((1,0,0),p+math.pi/2)@Quaternion((0,0,1),math.radians(roll))
+HITS=[]
+def tremor(f,pos,lens):
+    """every blow shakes the lens: strength falls with the distance of the stone, dies within a beat"""
+    if not HITS:
+        for tab,x,g in (('col',13,1.),('aisle',28,.45),('pylon',46,.5)):
+            for k,t in T_[tab].items(): HITS.extend([(t,s_*x,C.row(k),g) for s_ in (-1,1)])
+        for k,t in T_['arc'].items(): HITS.extend([(t,s_*13,C.row(k)+7.5,.35) for s_ in (-1,1)])
+        for k,t in T_['rib'].items(): HITS.append((t,0,C.row(k),.5))
+        HITS.append((T_['rose'],0,150,1.4))
+    X=Y=Z=0.0
+    for n,(t,x,y,g) in enumerate(HITS):
+        q=f-t+.5
+        if 0<=q<16: d=math.hypot(pos.x-x,pos.y-y); a=g*.0052*min(1.4,18/(d+4))*math.exp(-q/3.4)*(20/lens)**.55; w=1.9+.23*(n%5); X+=a*math.sin(q*w+n)*.6; Y+=a*math.cos(q*(w+.35))*1.0; Z+=a*math.sin(q*1.4+n*2.1)*.5
+    k=min(1,.0075/(math.hypot(X,Y)+1e-9)); return X*k,Y*k,Z*k
+def make_camera():
+    cam=camera((0,0,0),rot=(0,0,0),fstop=2.2,focus=3); cam.rotation_mode='QUATERNION'; prev=None
+    for f in range(S.f0-4,S.f1+5):
+        pos,an,lens,nx_,ny_,ro=cam_state(f); q=frame_rot(pos,an,lens,nx_,ny_,ro); sx,sy,sr=tremor(f,pos,lens); q=q@Euler((sy,sx,sr)).to_quaternion(); pos=pos+Vector((0,0,-sy*1.2))
+        if prev and prev.dot(q)<0: q.negate()
+        prev=q.copy(); cam.location=pos; cam.rotation_quaternion=q; cam.data.lens=lens; [cam.keyframe_insert(p,frame=f) for p in ('location','rotation_quaternion')]; cam.data.keyframe_insert('lens',frame=f); cam.data.dof.focus_distance=max(.5,(an-pos).dot(q@Vector((0,0,-1)))); cam.data.dof.keyframe_insert('focus_distance',frame=f)
+    return cam
+# ---------------------------------------------------------------- performance
+GUST=[(474,.45,.3,.2),(485,.30,-.3,.2),(496,.30,.3,.2),(508,.30,-.2,.2),(519,.45,.5,.3),(530,.40,-.2,.3),(541,.40,.4,.4),(553,.55,.2,.6),(564,1.25,.6,1.),(575,.7,-.3,1.),(586,1.1,.5,1.),(598,.9,.2,1.),(609,.8,-.3,.8),(620,.6,.3,.5),(631,.7,0.,.5),(643,.6,.3,.4),(654,1.1,0.,.6),(676,.6,-.4,.3),(699,.7,.3,.3),(721,.5,0.,.2)]
+def make_wind():
+    """a steady breath out of the sun; every blow of the stone reaches her two frames after the kick, lifts hair and capelet, and lets go again"""
+    import dyn
+    base=dyn.sea_breeze((.10,-1,.02),k=1.0); face_=dyn.strong_side((.16,-1,.10),k=.62,wave=7.5,wave_len=.62,wave_speed=1.9,turb=1.6,lift=.8); steady=dyn.mix((430,base),(552,base),(566,face_),(606,face_),(628,base),(760,base))
+    def w(t,X):
+        f=t*24; a=steady(t,X)
+        for k,g,side,up in GUST:
+            q=f-k-2.0
+            if 0<q<26: e=(1-math.exp(-q/1.4))*math.exp(-q/6.5); a=a+np.array([side*3.2,-8.0,2.6*up])*(g*e*(1+.35*np.sin(X[:,2:3]*7+X[:,1:2]*6+q*.9)))+np.array([0,0,1.])*(up*g*e*7.0*np.sin(X[:,1:2]*8.5+q*1.1))        # the front of the gust runs along the hair and bends it
+        return a
+    return w
+def act(A):
+    """What she does while she walks (version 3; until then she only walked, 270 frames like a bust on a trolley). She does not look at what rises at her feet, but she is in it:
+    the wall of water bursts behind her and the gust comes (564): chin and lids go down, one hand holds the brooch and then smooths the tie; she looks up again (575), her eyes find us, the head after them (587-600);
+    then the hand leaves the collar, gets under the vault and lifts it until it locks (609-631), she looks up at it; the arm comes down in one wide arc, with her foot: the floor lights up (654). (For a day her open hands trailed through the light on the way there: seen from behind she looked like a penguin)."""
+    import act_a as aa
+    A.walk([(0,her_y(474)),(0,her_y(744))],474,744,first='R',run_in=True,stop=False)
+    low=dict(el=(.42,-.74,-.52)); OPEN=dict(thumb=(-2,2,2,14),index=(4,8,5,6),middle=(9,12,7,0),ring=(13,14,8,3),pinky=(12,13,8,9)); REST=dict(thumb=(2,6,8,8),index=(16,18,10,5),middle=(20,20,10,0),ring=(26,24,12,2),pinky=(28,28,14,8)); SOFT=dict(thumb=(4,6,4,6),index=(14,20,10,4),middle=(22,25,12,1),ring=(27,27,13,1),pinky=(24,25,12,5))
+    # ---- the right hand: swings with the walk like the other one until the gust comes, then holds the collar, goes out from it, gets under the vault, lifts it up and away from her, and comes down in one wide arc on the floor
+    SLIDE=dict(thumb=(4,8,8,6),index=(12,15,8,3),middle=(15,17,9,0),ring=(20,21,11,1),pinky=(22,23,12,5)); LIFT=dict(thumb=(4,6,6,5),index=(9,13,8,2),middle=(12,15,9,0),ring=(15,17,10,1),pinky=(17,17,10,3)); CALM=dict(thumb=(2,5,4,5),index=(8,12,7,3),middle=(12,16,9,0),ring=(15,17,9,1),pinky=(14,16,9,5)); aa.arm(A,'R',[dict(f=548,at=(.24,.12,-.92),roll=36,flex=2,hand=SOFT,**low),dict(f=555.5,at=(.18,.32,-.82),el=(.62,-.60,-.50),roll=34,flex=12,hand=REST),dict(f=564,at=(-.10,.47,-.53),el=(.86,-.34,-.38),roll=34,flex=30,hand=SLIDE),dict(f=575,at=(-.31,.50,-.16),el=(.80,-.24,-.60),roll=4,flex=16,dev=6),dict(f=590,at=(-.30,.50,-.19),roll=4,flex=16,dev=6,hand=SLIDE),dict(f=599,at=(-.22,.48,-.36),roll=12,flex=14,dev=3),
+        dict(f=605.5,at=(-.02,.46,-.58),el=(.80,-.46,-.40),roll=24,flex=10,dev=0,hand=CALM),dict(f=612.5,at=(.34,.35,-.72),el=(.58,-.62,-.52),roll=20,flex=-6),dict(f=622,at=(.69,.50,-.20),el=(.42,-.52,-.74),roll=-46,flex=-14,hand=LIFT),dict(f=631.5,at=(.74,.46,.40),el=(.46,-.40,-.80),roll=-84,flex=-24),
+        dict(f=638,at=(.82,.34,.42),el=(.44,-.46,-.78),roll=-78,flex=-20),dict(f=646.5,at=(.88,.18,-.06),el=(.38,-.60,-.70),roll=-18,flex=20,hand=SOFT),dict(f=654.2,at=(.62,.16,-.72),el=(.44,-.70,-.56),roll=40,flex=-24,hand=OPEN),dict(f=666,at=(.36,.10,-.88),roll=38,flex=-8,hand=SOFT)],space='chest',soft=1.8,start=546,end=558,until=666,out=22,lead=2.4)
+    tie=aa.curve([(560,(-.080,-.238,1.308)),(567,(-.038,-.168,1.366)),(575.5,(.004,-.095,1.400)),(581,(.011,-.088,1.407)),(588,(.007,-.089,1.396)),(595,(.003,-.092,1.366)),(601,(-.010,-.112,1.322)),(608,(-.045,-.175,1.275))],1.6)          # three finger tips find the brooch, press it while the gust tears at the cape, then smooth the tie down from it: a hand that has done what it came for
+    A.arm('R',aa.tool(A,tie,(.80,-.26,-.58),lambda t:6.,aa.curve([(570,18.),(577,12.),(586,15.),(598,20.)],1.5),aa.curve([(572,5.),(582,8.),(598,4.)],1.5),'middle',on='chest'),562,575,'sine',until=600,out=10)
+    # ---- the left one goes on walking; under the vault it is the weight on the other side
+    aa.arm(A,'L',[dict(f=606,at=(.32,.06,-.90),roll=36,flex=-2,hand=SOFT,**low),dict(f=618,at=(.34,.02,-.90),roll=28,flex=-10,hand=CALM),dict(f=631,at=(.40,-.02,-.86),roll=22,flex=-16),dict(f=643,at=(.38,.02,-.88),roll=30,flex=-10),dict(f=654.5,at=(.40,.12,-.86),roll=44,flex=-24)],space='chest',soft=1.8,start=602,end=614,until=660,out=22,lead=2.4)
+    # ---- the trunk carries what the hands do, the head has a mind of its own (on top of the walk). Under the vault it goes up only so far that chin and jaw stay one line for the low lens; the rest is looked with the eyes (with 10 degrees more the under side of the chin folded into the face)
+    aa.flow(A,[dict(f=476,hips=(0,0,0),torso=(0,0,0),face=(0,0,0)),dict(f=489,torso=(-1,-1.5,-4),face=(-2,1,-3)),dict(f=503,torso=(-1,1.5,4),face=(-3,-1,9)),dict(f=517,torso=(-2,-1.5,-4),face=(-5,1,5)),dict(f=533,torso=(-1,1,3),face=(-3,0,-4)),dict(f=548,torso=(-1.5,0,0),face=(-5,0,-3)),dict(f=560,torso=(-1,0,-2),face=(-4,1,0)),
+        dict(f=568.5,torso=(4.5,1,6),face=(10,3,-4),hips=(1,0,2)),dict(f=577,torso=(-3,-1,5),face=(-9,-2,-6),hips=(0,0,1)),dict(f=585,torso=(-3.5,-1.5,4),face=(-8,-3,-2)),dict(f=594,torso=(-1.5,-1,2),face=(-3,-4,4)),dict(f=602,torso=(-.5,0,-1),face=(-1,-1,0)),
+        dict(f=610,torso=(3,2,-5),face=(2,1,0),hips=(1,1,-2)),dict(f=621,torso=(-4,-2,-7),face=(-6,-1,4),hips=(0,-1,-3)),dict(f=632,torso=(-6.5,-4.5,-8),face=(-5.5,-3,2),hips=(-1,-2,-3)),dict(f=641,torso=(-3,-2,-4),face=(-4,-1,0)),dict(f=648,torso=(-1,0,-1),face=(4,0,-1)),dict(f=655,torso=(5,1,2),face=(9,0,0),hips=(1,0,0)),dict(f=664,torso=(-1,0,0),face=(-4,0,0)),dict(f=680,hips=(0,0,0),torso=(0,0,0),face=(0,0,0))],soft=1.7)
+    A.look(lambda t:cam_state(t)[0],586.5,596,until=600.5,out=12,w=.46)            # she notices us: the eyes are there first, the head comes half of the way and no more
+def her(S):
+    """performance, physics and face, baked once (shots/_cache/S07), --rebake does it again"""
+    import dyn, anim, face, act_a as aa
+    D=R+'/shots/_cache/S07'; os.makedirs(D,exist_ok=True); rig=S.cast(); A=anim.Actor(rig); act(A); a0,a1=S.f0-3,S.f1+4; src=os.path.getmtime(R+('/char/proxy.blend' if S.proxy or not os.path.exists(R+'/char/claude.blend') else '/char/claude.blend'))
+    import hashlib; h=hashlib.md5((repr(K)+repr(GUST)+open(__file__,encoding='utf-8').read().split('# ---------------------------------------------------------------- performance')[1].split('def her(')[0]+str(int(src))+anim.version()+aa.ver()).encode()).hexdigest()[:8]; p=f'{D}/her_{h}.blend'
+    from once import once
+    with once(p):
+        if os.path.exists(p) and '--rebake' not in S.A:
+            with bpy.data.libraries.load(p,link=False) as (sr,ds): ds.actions=list(sr.actions)[:1]
+            ac=ds.actions[0]; ad=rig.animation_data_create(); ad.action=ac; ad.action_slot=ac.slots[0]; rig.rotation_mode='XYZ'
+        else:
+            A.bake(a0-44,a1); t=time.time(); dyn.bake(rig,a0,a1,wind=make_wind(),gain=gait.CLOTH,preroll=44); print('PHYSICS',round(time.time()-t,1),'s',flush=True); ac=rig.animation_data.action; ac.name='HER_S07'; bpy.data.libraries.write(p+'.tmp.blend',{ac},fake_user=True); os.replace(p+'.tmp.blend',p)
+        if not S.proxy and 'face' in bpy.data.materials:
+            d=f'{D}/face_{h}'
+            if not os.path.exists(d+'/face.json'):
+                import act_kit as K5                                   # FACE5: where she looks. The eyes are always there before the head; the long blink is the gust, the others hide a change of thought
+                on=lambda x,dy,z:(lambda f:(x,her_y(f)+dy,z)); hand=lambda f:rig.matrix_world@rig.pose.bones['hand.R'].tail
+                G=K5.eyes(rig,[(530,on(0,12,2.6)),(557,on(-1.5,9,4.6),3),(565,on(0,3,.9),3),(573.5,on(0,10,4.2),3),(586.5,lambda f:cam_state(f)[0],2),(601.5,on(1.2,6,1.6),3),(607.5,hand,3),(622,on(0,5,13.),4),(636.5,on(0,5,.2),4),(656,on(0,12,2.2),3)],540,668)
+                face.bake_face(dict(blink=[(564,0.),(567.5,.55),(569.5,1.),(572,1.),(577,.10),(580,0.)]+face.blinks([601,636,655]),squint=[(560,0.),(566,.30),(574,.12),(580,0.),(588,.10),(599,.10),(604,0.)],wide=[(574,0.),(580,.16),(588,0.),(618,0.),(624,.26),(634,.20),(638,0.)],brow_raise=[(562,.10),(568,.02),(578,.20),(590,.12),(616,.12),(625,.24),(638,.10)],brow_angle=.08,**G,
+                    eye_glow=[(540,.12),(572,.30),(610,.32),(640,.2)],iris_reflection=[(0,face.sun16())],reflection=[(540,.0),(566,.55),(612,.55),(630,.2)],mouth=[(0,'neutral'),(586,'neutral'),(593,{'neutral':.8,'faint':.2}),(601,'neutral')]),a0,a1,d,px=2048)
+            o=next(o for o in bpy.data.objects if o.type=='MESH' and any(m and m.node_tree and m.node_tree.nodes.get('FACE') for m in o.data.materials)); face.apply_face(o,d); face.see_through()
+    return rig,A
+def her_light():
+    """her own light follows the sun; for the close-up it steps a little to the side of the camera and higher, so that the shadow of the fringe draws the face"""
+    import toon as T
+    for f,d,key,shade,level,rim,line in ((470,(0,-.95,-.30),'#FFF1E2','#6E6880',.95,1.15,1.0),(530,(.05,-.95,-.32),'#FFF1E2','#6E6880',.95,1.15,.95),(553,(.20,-.90,-.36),'#FFF3E4','#A99FB4',1.0,1.0,.72),(566,(.08,-.90,-.42),'#FFF6EA','#A79DB2',1.06,.32,.55),(600,(.04,-.90,-.46),'#FFF6EA','#A79DB2',1.06,.32,.55),(622,(.10,-.90,-.42),'#FFF3E4','#A79DB2',1.03,.4,.62),(640,(0,-.92,-.38),'#FFF1E2','#A99FB4',1.0,.9,.8),(665,(-.05,-.94,-.34),'#FFF1E2','#A59DB4',1.0,1.1,1.1),(700,(0,-.96,-.28),'#FFF1E2','#918DA8',1.0,1.4,1.3),(748,(0,-.96,-.28),'#FFF1E2','#918DA8',1.0,1.4,1.3)): T.set_key(d,key=key,shade=shade,level=level,rim=rim,rim_col='#FFB877',line=line,frame=f,trans=.26 if f<550 else .5 if f<560 else 1.0,sky='#A6B2D4',ground='#E2A862' if f<550 else '#D2A478',amb=1.45,kick=.25)
+def events():
+    """what breaks the sea and what locks, for fx/s07.py"""
+    import json; both=lambda tab,x: [[float(t),s_*x,C.row(k)] for k,t in T_[tab].items() for s_ in (-1,1)]; os.makedirs(R+'/shots/S07',exist_ok=True)
+    json.dump(dict(sun=[0,.985,.17],haze=[.30,.17,.085],col=both('col',C.W/2),aisle=both('aisle',C.AX),pylon=both('pylon',C.PX),ring=[[float(T_['ring']),x,C.ROSE_Y] for x in (-8.5,0.,8.5)],lock=[[float(t),s_*C.W/2,C.row(k)+C.BAY/2,C.SPR+C.ARISE-.3] for k,t in T_['arc'].items() for s_ in (-1,1)]+[[float(t),0,C.row(k),C.H+C.RISE-1.2] for k,t in T_['rib'].items()]),open(R+'/shots/S07/events.json','w'))
+# ---------------------------------------------------------------- the last two beats (721-743): light comes down the nave
+LENS_Y=73.8                                                        # where the camera stands at the end
+def head_y(f): t=max(0.,f-721.); return C.ROSE_Y-1.-(4.4*t+.0658*t*t)             # metres: a pair of piers every three frames, at the end every two; the last pair on 742, on 743 it is five metres before the lens
+def head_at(y): return 721.+(math.sqrt(19.36+.2632*max(0.,C.ROSE_Y-1.-y))-4.4)/.1316
+def up(f,a,b): u=max(0.,min(1.,(f-a)/(b-a))); return u*u*(3-2*u)
+def billow():
+    """the air that runs before the light lifts the cloth, from the hem upwards; it stays a little full"""
+    import nx
+    g=bpy.data.node_groups.get('C_billow')
+    if g: return g
+    g,x,i,out,geo=nx.gn('C_billow',[('t0',0.),('gain',1.)]); z=x.xyz(x(g.nodes.new('GeometryNodeInputPosition').outputs[0]))[2]; v=x.sat(z*(-1./20.)); t=nx.frame(x)-i['t0']; e=x.smooth(-3.,2.5,t)*(.45+.55*x.exp(x.max(t-1.5,0.)*-.20)); w=v*v*.95+x.sin(v*2.9)*.32+x.sin(v*7.5-t*.42)*.15*v; n=x.node('GeometryNodeSetPosition'); g.links.new(geo,n.inputs[0]); x.put(n.inputs['Offset'],x.vec(0.,e*w*i['gain']*-1.,0.)); g.links.new(n.outputs[0],out); return g
+def surge(c,air_):
+    """From the rose to the lens: behind the running light every pair of piers keeps an edge of light, brass and lances burn on, the banners stand out. Nothing goes dark again, it is one single crescendo into the cut.
+    head = a tall strip of light on the axis, over her: one lamp for the haze (the head you see), one for the things before it, one for the things it has passed; ROW lamps stand behind their own pair of piers and reach nothing else, so the edges stay edges"""
+    import nx
+    def strip(name,y,look,w,h,col,z=15): l=area((0,y,z),(0,look,z),w,1.,col,'RECTANGLE'); l.data.size_y=h; l.name=name; l.visible_camera=False; return l
+    def play(o,path,fn,a=696,b=745,data=False):
+        q=o.data if data else o
+        for f in range(a,b+1): (q.__setitem__(path[2:-2],float(fn(f))) if path[0]=='[' else setattr(q,path,fn(f))); q.keyframe_insert(path,frame=f)
+    far=lambda f:max(3.,head_y(f)-LENS_Y)
+    for n,to,e in (('SURGE_AIR',-1,lambda f:22000.*up(f,720,727)*min(1.,(far(f)/62.)**1.1)),('SURGE_KEY',-1,lambda f:9000.*up(f,720,727)*min(1.,(far(f)/60.)**.7)),('SURGE_PAST',1,lambda f:7500.*up(f,722,743))):
+        l=strip(n,200,200+10*to,1.6,24,'#FFE3B4',21.); play(l,'location',lambda f:(0,head_y(f),21.)); play(l,'energy',e,data=True)
+        if n.endswith('AIR'): C.air_only(l)
+        else: l.visible_volume_scatter=False
+    for k in range(12,3,-1):
+        y=C.row(k); t=head_at(y); nr=math.exp(-(y-LENS_Y-12.)/24.); q=bpy.data.collections.new(f'ROW{k}'); [q.objects.link(o) for d in (c.col,c.arc,c.gal,c.key,c.ban,c.aisle) for kk,o in d.items() if kk[1]==k]
+        l=strip(f'ROW{k}_RIM',y+8+13*nr,y-14,1.4,27,'#FFD9A0'); l.visible_volume_scatter=False; l.light_linking.receiver_collection=q; play(l,'energy',lambda f:9000.*(1+.9*nr)*(.16*nr*up(f,697,712)+up(f,t-4.,t+2.)),data=True)
+        for d,g in ((c.col,.55),(c.arc,.6),(c.gal,.7),(c.key,2.0)):
+            for kk,o in d.items():
+                if kk[1]==k: play(o,'["glow"]',lambda f:g*up(f,t-2.5,t+1.5),int(t)-4)
+        for kk,o in c.rib.items():
+            if kk[0]==k: play(o,'["glow"]',lambda f:1.2*up(f,t-2.5,t+1.5),int(t)-4)
+        if k in c.star: play(c.star[k],'["glow"]',lambda f:1.5*up(f,t-2.5,t+1.5),int(t)-4)
+        for s in (-1,1): nx.use(c.ban[(s,k)],billow(),t0=float(t+(1. if s<0 else 0.)),gain=1.0)
+    for s in (-1,1):                                                                                                        # the lances light the cloth from below: it rakes over the folds and the gold thread. The piers wait for the run
+        q=bpy.data.collections.new(f'SIDE{s:+d}'); [q.objects.link(o) for (s_,k),o in c.ban.items() if s_==s and k>3]; l=C.ray((s*.80,.30,.52),0.,'#FFD09A',.12,False); l.name=f'LANCES{s:+d}'; l.light_linking.receiver_collection=q
+        for f,e in ((T_['light']-2,0.),(T_['light']+12,4.0),(743,5.0)): l.data.energy=e; l.data.keyframe_insert('energy',frame=f)
+    for (s,i),o in c.lance.items():
+        y=C.row(0)+C.BAY/8+i*C.BAY/4; t=head_at(y); f2=round(T_['light']+i*T_['light_run'])
+        if y>LENS_Y-3: play(o,'["glow"]',lambda f:(9.+16*math.exp(-(f-f2)/5.) if f>=f2 else 0.)*(1.+.6*up(f,t-1.5,t+2.)),716)
+    for o in c.floor: play(o,'["surge"]',head_y,716); play(o,'["slit"]',lambda f:up(f,720,724),716)
+    for f,q in ((728,5.),(736,5.8),(743,9.5)): air_.data.energy=q; air_.data.keyframe_insert('energy',frame=f)                            # the haze keeps some of it
+def build(S):
+    import water_fx as FX
+    rig,A=her(S); import lod; lod.fine([(470,False),(556,True),(621,False)]); her_light(); S.scene.frame_start=S.f0; ev,so=C.water_events(T_); wet=(FX.simulate(R+'/shots/_cache/S07/water',ev,so,470,748),470,748)
+    c=C.raise_cathedral(water=wet); FX.step_rings([(p['t'],(p['pos'].x,p['pos'].y)) for q in 'RL' for p in A.plants[q] if 460<=p['t']<=744]); events(); k_,a_,fill_,bo_=C.light_drop1(c); v,w=C.haze_drop1(water=wet); world('#1c120e',.35); cam=make_camera()
+    for f,q in ((474,1.),(640,.9),(700,.30),(728,.03),(748,.0)): c.sea['swell']=float(q); c.sea.keyframe_insert('["swell"]',frame=f)          # the sea comes to rest: at the end she stands in the mirrored sun
+    for f,q in ((474,0.),(668,0.),(700,.6),(726,1.)): c.sea['film']=float(q); c.sea.keyframe_insert('["film"]',frame=f)                                  # and runs off the floor: wet slabs at the sides, one long still pool down the middle
+    b=C.ray((.62,-.74,-.26),1.0,'#FFE9D2',.05,False); b.data.use_shadow=False; dry=bpy.data.collections.new('NO_WATER'); [dry.objects.link(o) for o in bpy.data.collections['NO_SEA'].objects if o.name.startswith('SEA')]; [setattr(o.light_linking,'link_state','EXCLUDE') for o in dry.collection_objects]; b.light_linking.receiver_collection=dry           # models the stone while we look away from the sun, and rakes over the slabs and the brass under the skin of water
+    for f,q in ((474,0.),(545,0.),(562,3.4),(640,3.4),(690,1.1),(712,0.)): b.data.energy=q; b.data.keyframe_insert('energy',frame=f)
+    fs=C.ray((-.42,-.87,-.24),0.0,'#FFE0B4',.022,False); fs.name='FLOORSUN'; fs.visible_glossy=True; fl=bpy.data.collections.new('FLOOR_ONLY'); [fl.objects.link(o) for o in c.floor]; fs.light_linking.receiver_collection=fl          # the low sun between the piers: bands of light and long shadows over the slabs while the map lies open under her
+    pr=bpy.data.collections.new('PIERS'); [pr.objects.link(o) for o in bpy.data.objects if o.type=='MESH' and any(m and m.name=='C_stone' for m in o.data.materials)]; fs.light_linking.blocker_collection=pr          # only the stones stand in its way: through a kilometre of haze nothing would be left of it
+    for f,q in ((474,0.),(634,0.),(650,26.),(676,26.),(698,5.),(720,0.)): fs.data.energy=q; fs.data.keyframe_insert('energy',frame=f)
+    for f,q in ((474,2.0),(500,2.6),(545,2.6),(565,1.6),(690,1.6),(725,2.0)): fill_.data.energy=q; fill_.data.keyframe_insert('energy',frame=f)          # more cool light on the shaded stone while the arches close
+    surge(c,a_)
+    es=next(n for n in c.sun_mat.node_tree.nodes if n.type=='EMISSION').inputs[1]
+    for f,q in ((474,9.),(700,9.),(728,5.2)): es.default_value=q; es.keyframe_insert('default_value',frame=f)                                   # so that the tracery reads against it
+    if '--vb' in S.A: S.scene.cycles.volume_biased=True; S.scene.cycles.volume_step_rate=float(S.opt('--vb'))
+    for f,q in ((474,1.),(690,1.),(728,.55),(748,.5)): v['clear']=float(q); v.keyframe_insert('["clear"]',frame=f)                                # and the air clears
+if __name__=='__main__': S.run(build)
