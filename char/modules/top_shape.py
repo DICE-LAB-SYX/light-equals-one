@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Final
+from collections.abc import Callable, Mapping, Sequence
+from typing import Final, NamedTuple
 
 from common.kinds import F64
 
@@ -43,3 +44,18 @@ def band_path(side: int = 1, n: int = 24, z0: float = 1.13, z1: float = 1.00, o:
     z = np.linspace(z0, z1, n)
     th = band_angle(z) * side
     return waist_xyz(th, z, o), np.interp(z, _BZ, _BW)
+
+class Joint(NamedTuple):
+    """The calm surface of a panel at the hip, where a black band of the skirt begins: place 0..1 of its rows and
+    columns, points (rows, columns, 3); how much every bone carries of points beside it; the chains round the waist, which
+    leave a soft shade on what lies under them."""
+
+    rows: F64
+    share: F64
+    points: F64
+    weights: Callable[[F64], Mapping[str, F64]]
+    chains: Sequence[F64]
+
+# the panels at her right (-1) and left hip (1): laid out by the top, the black bands of the skirt go on from them. Empty
+# as long as the top is not built
+JOINT: Final[dict[int, Joint]] = {}

@@ -6,7 +6,7 @@ import hashlib
 import math
 from math import radians as rad
 import os
-from typing import Final
+from typing import Final, NamedTuple
 
 from char.lib import costume_fx, stitch, toon
 from char.lib.stitch import GOLDW, SILK
@@ -34,6 +34,12 @@ TRIM: Final[tuple[Trim, ...]] = (
 )
 # thread of the seams in black silk
 DIM: Final[str] = "#574E54"
+
+class Painted(NamedTuple):
+    """a painted cloth: its material, and the painting itself, so that the net can follow what is drawn on it"""
+
+    material: bpy.types.Material
+    paint: top_tex.Paint
 
 def cord() -> bpy.types.Material:
     """braided lace of the sleeves"""
@@ -180,7 +186,7 @@ def flute() -> bpy.types.Material:
     p.hem(0.0026)
     return top_tex.mat("top_flute", p, IVK)
 
-def peplum() -> bpy.types.Material:
+def peplum() -> Painted:
     """black cloth of the hip panels (0..1 across and along, about .06 x .115 m): woven figure, two calm lights,
     tension from the waist"""
     p = top_tex.Paint("peplum", 1280, 2048, 1.0, 1.0, base=JET, mx=0.062, my=0.115, seed=8)
@@ -211,9 +217,9 @@ def peplum() -> bpy.types.Material:
     p.down(0.62, 0.0060)
     p.diaper(0.17, 0.0098)
     p.twill(0.022, 0.0012)
-    return top_tex.mat("top_peplum_bk", p, BKK)
+    return Painted(top_tex.mat("top_peplum_bk", p, BKK), p)
 
-def blouse(bs: Torso, fs: Folds, tt: F64, ztop: Callable[[float | F64], F64]) -> bpy.types.Material:
+def blouse(bs: Torso, fs: Folds, tt: F64, ztop: Callable[[float | F64], F64]) -> Painted:
     rs = 0.088
     t0, t1 = float(tt[0]), float(tt[-1])
     hs = (t1 - t0) * bs.length
@@ -326,12 +332,12 @@ def blouse(bs: Torso, fs: Folds, tt: F64, ztop: Callable[[float | F64], F64]) ->
             crease=0.35,
             start=0.12,
         )
-    return top_tex.mat("top_blouse_iv", p, SINGLE)
+    return Painted(top_tex.mat("top_blouse_iv", p, SINGLE), p)
 
 def lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
 
-def yoke(uu: F64, r_: F64, d: F64, al: F64, cor: float) -> bpy.types.Material:
+def yoke(uu: F64, r_: F64, d: F64, al: F64, cor: float) -> Painted:
     """shoulder collar: uu round (0..1), rows r_ from the neck to the hem, d true distance from the hem, al arc length
     of the hem per column, cor angle of the front corner"""
     ls = float(al.max() - al.min()) / (uu[-1] - uu[0])
@@ -394,9 +400,9 @@ def yoke(uu: F64, r_: F64, d: F64, al: F64, cor: float) -> bpy.types.Material:
         )
     c = (cor - 0.02) / TAU
     p.field(uu, r_, d, al, TRIM, [(0.5 + c, 1.01), (-0.01, 0.5 - c)])
-    return top_tex.mat("top_yoke_iv", p, IVK)
+    return Painted(top_tex.mat("top_yoke_iv", p, IVK), p)
 
-def bib(uu: F64, r_: F64, d: F64, al: F64, k: Ints) -> bpy.types.Material:
+def bib(uu: F64, r_: F64, d: F64, al: F64, k: Ints) -> Painted:
     """front collar: every line runs from the brooch outwards"""
     p = top_tex.Paint("bib", 3584, 1280, 1.0, 1.0, mx=float(al[-1] - al[0]), my=0.088, seed=11)
     r = np.random.default_rng(3)
@@ -455,9 +461,9 @@ def bib(uu: F64, r_: F64, d: F64, al: F64, k: Ints) -> bpy.types.Material:
         )
     p.down(0.60, 0.0070)
     p.field(uu, r_, d, al, TRIM, [(float(uu[k[0]]), float(uu[k[-1]]))])
-    return top_tex.mat("top_bib_iv", p, IVK)
+    return Painted(top_tex.mat("top_bib_iv", p, IVK), p)
 
-def corset(rs: float, h: float, bone: tuple[int, ...]) -> bpy.types.Material:
+def corset(rs: float, h: float, bone: tuple[int, ...]) -> Painted:
     """the waist: eleven panels of figured black silk. A bone runs in a stitched channel along every seam, the silk
     between the bones is drawn into small level creases where the waist is narrowest"""
     p = top_tex.Paint("corset", 6144, 1024, TAU * rs, h, wrap=True, base=JET, seed=21)
@@ -546,9 +552,9 @@ def corset(rs: float, h: float, bone: tuple[int, ...]) -> bpy.types.Material:
     p.foot(0.70, 0.0040)
     for y in (0.0058, h - 0.0058):
         p.sew([(-0.004, y), (TAU * rs + 0.004, y)], col=DIM)
-    return top_tex.mat("top_corset_bk", p, BKK)
+    return Painted(top_tex.mat("top_corset_bk", p, BKK), p)
 
-def puff(fs: Folds, seed: int, side: str, h: float) -> bpy.types.Material:
+def puff(fs: Folds, seed: int, side: str, h: float) -> Painted:
     """balloon sleeve: held at the shoulder seam and at the band. From the band the cloth rises in full pipes with a
     hook at their end, from the shoulder long folds sweep down and get lost on the balloon"""
     per = TAU * 0.055
@@ -691,9 +697,9 @@ def puff(fs: Folds, seed: int, side: str, h: float) -> bpy.types.Material:
         )
     p.down(0.45, 0.0060)
     p.foot(0.72, 0.0050)
-    return top_tex.mat("top_puff_iv" + side, p, replace(IVK, rim_depth=0.16))
+    return Painted(top_tex.mat("top_puff_iv" + side, p, replace(IVK, rim_depth=0.16)), p)
 
-def lower(fs: Folds, hw: F64, h: float, lace: float, seed: int, side: str) -> bpy.types.Material:
+def lower(fs: Folds, hw: F64, h: float, lace: float, seed: int, side: str) -> Painted:
     """fitted lower sleeve: open slit under the lacing with bound edges, gold cords above the cuff"""
     per = TAU * 0.030
     p = top_tex.Paint("lower" + side, 2560, 1792, per, h, wrap=True, seed=seed)
@@ -813,9 +819,9 @@ def lower(fs: Folds, hw: F64, h: float, lace: float, seed: int, side: str) -> bp
     p.sew([(-0.004, h - 0.0055), (per + 0.004, h - 0.0055)])
     p.cord([(-0.004, h - 0.0083), (per + 0.004, h - 0.0083)], 0.0022, GOLDW)
     p.cord([(-0.004, h - 0.0126), (per + 0.004, h - 0.0126)], 0.0011, GOLDW)
-    return top_tex.mat("top_lower_iv" + side, p, IVK)
+    return Painted(top_tex.mat("top_lower_iv" + side, p, IVK), p)
 
-def band() -> bpy.types.Material:
+def band() -> Painted:
     """gathered band of collar and sleeve (.20 round, .025 high): pinched above and below, held by two rows of
     stitches"""
     p = top_tex.Paint("band", 3072, 400, 0.20, 0.025, wrap=True, seed=4)
@@ -858,9 +864,9 @@ def band() -> bpy.types.Material:
         x += r.uniform(0.0050, 0.0085)
     for y in (0.0042, 0.0060, 0.0205):
         p.sew([(-0.004, y), (0.204, y)], on=0.0022, off=0.0012, pull=0.22, cross=0.16)
-    return top_tex.mat("top_band_iv", p, IVK)
+    return Painted(top_tex.mat("top_band_iv", p, IVK), p)
 
-def capelet(fd: Folds, gs: F64, q: F64, t: F64, motif: list[tuple[float, float, float]]) -> bpy.types.Material:
+def capelet(fd: Folds, gs: F64, q: F64, t: F64, motif: list[tuple[float, float, float]]) -> Painted:
     ux, uy = 0.34, 0.20
     d = np.linalg.norm(gs - gs[-1:], axis=2)
     qs = q[0]
@@ -954,9 +960,9 @@ def capelet(fd: Folds, gs: F64, q: F64, t: F64, motif: list[tuple[float, float, 
             seed=k,
             mat=np.array([[ms[0, 0] * w, -ms[0, 1]], [-ms[1, 0] * w, ms[1, 1]]]),
         )
-    return top_tex.mat("top_capelet_iv", p, IVK)
+    return Painted(top_tex.mat("top_capelet_iv", p, IVK), p)
 
-def cravat(uu: F64, vr: F64, d: F64, w1: Callable[[float], float], al: F64) -> bpy.types.Material:
+def cravat(uu: F64, vr: F64, d: F64, w1: Callable[[float], float], al: F64) -> Painted:
     """black silk neckcloth: a deep pleat in the middle, two crests that take the light, gold cords along the edges,
     an ear of wheat"""
     p = top_tex.Paint("cravat", 1792, 2304, 1.0, 1.0, base=JET, mx=0.090, my=0.118, seed=14)
@@ -1006,4 +1012,4 @@ def cravat(uu: F64, vr: F64, d: F64, w1: Callable[[float], float], al: F64) -> b
     p.field(uu, vr, d, al, [Trim("cord", 0.0100, 0.0012, GOLDW, 1)], [between(2)])
     p.field(uu, vr, d, al, [Trim("sew", 0.0028, 0.00050)], [(0, 1)])
     p.sprig((0.494, 0.862), 0.0285, SILK, -0.06, 6, np.diag([1 / 0.090, 1 / 0.118]))
-    return top_tex.mat("top_cravat_bk", p, BKK)
+    return Painted(top_tex.mat("top_cravat_bk", p, BKK), p)

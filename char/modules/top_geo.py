@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
-from typing import TYPE_CHECKING, Final, NamedTuple, final
+from typing import TYPE_CHECKING, Final, final
 
 from common.bl import layer, layer_of, mesh
 from common.kinds import F64, Ints, Row
@@ -141,6 +141,7 @@ class Mesh:
         sharp: int | None = None,
         taper: bool = False,
         line: str = "line",
+        fine: int = 1,
     ) -> bpy.types.Object:
         vs = np.concatenate(self.verts)
         ws: dict[str, F64] = {}
@@ -171,6 +172,7 @@ class Mesh:
             normals="keep",
             thick_w=np.concatenate(self.tones) if taper else None,
             line=line,
+            fine=fine,
         )
         dark(made, np.concatenate(self.keeps))
         return made
@@ -192,68 +194,6 @@ def sheet_faces(nv: int, nu: int, cu: bool = False, flip: bool = False) -> tuple
         [np.stack([j, i], 1), np.stack([j, i + 1], 1), np.stack([j + 1, i + 1], 1), np.stack([j + 1, i], 1)], 1
     )
     return (fs[:, ::-1], i_all[:, ::-1]) if flip else (fs, i_all)
-
-class Slab(NamedTuple):
-    """vertices, faces, uv per loop, face material (0 outer, 1 inner, 2 rim) and rep(x) which lifts a (nv,nu) grid to
-    the vertices"""
-
-    v: F64
-    f: Ints
-    u: F64
-    m: Ints
-    rep: Callable[[F64], F64]
-
-    @property
-    def lining(self) -> Ints:
-        """material per face: 1 inside, 0 outside and on the rim"""
-        return np.minimum(self.m, 1) * (self.m == 1)
-
-def _twice(x: F64) -> F64:
-    return np.concatenate([x.reshape(-1)] * 2)
-
-def slab(ps: F64, th: float | F64, out: int = 1, cu: bool = False, uv: F64 | None = None) -> Slab:
-    """Closed cloth slab. ps (nv,nu,3) is the OUTER face, th thickness (scalar or grid), out=+1 when du x dv points
-    outwards. uv (nv,nu+cu,2)."""
-    nv: int = ps.shape[0]
-    nu: int = ps.shape[1]
-    i_all = ps - gnorm(ps, cu) * out * np.broadcast_to(np.asarray(th, float), (nv, nu))[..., None]
-    n = nv * nu
-    vs = np.concatenate([ps.reshape(-1, 3), i_all.reshape(-1, 3)])
-    if uv is None:
-        a, b = np.meshgrid(np.linspace(0, 1, nu + cu), np.linspace(0, 1, nv))
-        uv = np.stack([a, b], -1)
-    fo, io = sheet_faces(nv, nu, cu, out < 0)
-    fi, ii = sheet_faces(nv, nu, cu, out > 0)
-    fs = [fo, fi + n]
-    qs = [io, ii]
-    ms: list[Ints] = [np.zeros(len(fo), int), np.ones(len(fi), int)]
-
-    def rim(a: Ints, b: Ints, ia: Ints, ib: Ints, fl: bool) -> None:  # strip between outer edge a and inner edge a+n
-        f = np.stack([a, b, b + n, a + n], 1)
-        i = np.stack([ia, ib, ib, ia], 1)
-        if fl:
-            f = f[:, ::-1]
-            i = i[:, ::-1]
-        fs.append(f)
-        qs.append(i)
-        ms.append(np.full(len(f), 2))
-
-    i = np.arange(nu if cu else nu - 1)
-    k = (i + 1) % nu
-    z = np.zeros_like(i)
-    e = z + nv - 1
-    o = out > 0
-    rim(i, k, np.stack([z, i], 1), np.stack([z, i + 1], 1), o)
-    rim(e * nu + i, e * nu + k, np.stack([e, i], 1), np.stack([e, i + 1], 1), not o)
-    if not cu:
-        j = np.arange(nv - 1)
-        z = np.zeros_like(j)
-        e = z + nu - 1
-        rim(j * nu, (j + 1) * nu, np.stack([j, z], 1), np.stack([j + 1, z], 1), not o)
-        rim(j * nu + nu - 1, (j + 1) * nu + nu - 1, np.stack([j, e], 1), np.stack([j + 1, e], 1), o)
-    q = np.concatenate(qs)
-    u = uv[q[..., 0], q[..., 1]].reshape(-1, 2)
-    return Slab(vs, np.concatenate(fs), u, np.concatenate(ms), _twice)
 
 def tube(
     ps: F64,
@@ -332,11 +272,14 @@ def _lathe(nu: int, m: int) -> tuple[list[tuple[int, ...]], F64]:
     return fs, np.array(us)
 
 def dome(
-    c: Row, n: Row, r: float, h: float, up: Row = (0, 0, 1), nu: int = 16, nv: int = 5
+    c: Row, n: Row, r: float, h: float, up: Row = (0, 0, 1), nu: int = 16, nv: int = 5, prof: Points | None = None
 ) -> tuple[F64, list[tuple[int, ...]], F64]:
-    """button: lathe a profile [(radius, height)...] (outer rim first, pole last) around the axis n at c"""
+    """button: lathe a profile [(radius, height)...] (outer rim first, without the pole) around the axis n at c; without
+    a profile of its own a half ball of nv rings on a foot"""
     axis, u, s = _seat(n, up)
-    prof = [(1.0, -0.35), (1.0, 0.0), *((math.cos(a), math.sin(a)) for a in np.linspace(0.12, math.pi / 2, nv)[:-1])]
+    if prof is None:
+        ball = ((math.cos(a), math.sin(a)) for a in np.linspace(0.12, math.pi / 2, nv)[:-1])
+        prof = [(1.0, -0.35), (1.0, 0.0), *ball]
     a = np.arange(nu) * TAU / nu
     vs: list[F64] = [
         np.asarray(c) + (np.cos(a)[:, None] * s + np.sin(a)[:, None] * u) * (q * r) + axis * (z * h) for q, z in prof
@@ -395,17 +338,6 @@ def ringlet(c: F64, n: F64, rs: float, r: float, seg: int = 14, sec: int = 6) ->
         up=n,
         closed=True,
     )
-
-def rolled(ps: F64, out: int = 1, closed: bool = False, b: float = 0.00035) -> tuple[F64, F64]:
-    """the hem of a frill grid (rows x columns x 3, last row = hem) becomes a narrow roll that stands out by b metres.
-    Returns the grid with three more rows and the height 0..1 of every row"""
-    nv = len(ps)
-    n = (gnorm(ps, closed) * out)[-1]
-    a, z = ps[-2], ps[-1]
-    rs = ((0.45, 0.0), (0.72, 0.9), (0.90, 1.0))
-    v = np.linspace(0, 1, nv)
-    grid = [ps[:-1], *((a + (z - a) * f + n * (b * g))[None] for f, g in rs), (z - n * b * 0.15)[None]]
-    return np.concatenate(grid), np.array([*v[:-1], *(v[-2] + (1 - v[-2]) * f for f, _ in rs), 1.0])
 
 # ------------------------------------------------------------------ folds
 @dataclass(slots=True, frozen=True)
