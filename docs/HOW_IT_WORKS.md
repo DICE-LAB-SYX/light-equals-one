@@ -55,6 +55,8 @@ uv run film her
 
 结果存为 `char/claude.blend`。也可以从 Releases 下载 `heroine.blend`，改名放到这里，直接预览镜头；`film render` 仍会从代码重新生成一次。几何、贴图、骨骼、表情都由代码生成，第一次还会画出布料和皮肤的贴图。
 
+文件打开时是实时渲染（`char/build.py` 的 `realtime`）。视图切到实体模式就是灰模，不需要开关：描边在那里不显示，网格用的是真实形体的法线（`char/lib/rig.py` 的 `two_views`）。
+
 | 文件 | 作用 |
 |---|---|
 | `char/modules/` | 头、发、上衣、手、裙 |

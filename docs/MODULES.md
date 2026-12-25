@@ -1358,6 +1358,14 @@ it runs ahead and is held back twice a stride; the hip of the free leg drops; th
 What makes her an empress: long steps on one line, the hip leads the leg, the head is carried like a full glass, the chest is open, the arms swing from the shoulder and the hand comes late. Nothing pumps, nothing wags.
 ```
 
+### hairlock.py
+
+```text
+What all hair of hair.py is built with: the hull of the head (`hull_n`, `on_hull`), paths of even step (`dense`, `resample`), the frame along a path (`frame`), and the locks themselves.
+`Bag` collects the locks that become one object, `Style` says how a lock looks and what holds it, `Build.lock` makes one along its path. `Build.skin`: weights of a long lock on its chain.
+`Build.steady_u`: the place on the chain never runs ahead of the hair, else a curl is pulled apart when it opens in the wind.
+```
+
 ### hairlook.py
 
 ```text
@@ -1375,6 +1383,24 @@ strand_maps()   two pictures of combed hair, WMM x HMM millimetres, tileable, th
 hair_group()    node group 'OpusToonHair': same sockets and the same behaviour towards the shots as toon.group() (they patch every group called OpusToon*), plus the light of hair
 material()      colour from ramps: one number 'tone' (place on the hair, stroke, depth) is looked up in a ramp for light and one for shade, so that every step in brightness is also a step in hue
 ink()           the line round the hair. Where the hull dives into the lock below, hair_group draws the missing part of the line on that lock (rays towards the camera: a visible point that lies inside the hull of ANOTHER lock belongs to its line)
+```
+
+### hairsheet.py
+
+```text
+Wide sheets of hair, used by hair.py for the long hair behind her and the locks over her chest. A sheet is one thin surface as wide as several strands. Its relief is made of ridges whose crest wanders
+sideways on the way down (`Ridge`, `relief`); where the hair really parts the sheet forks (`Fork`, `Branch`): the branches share the vertices of the last common ring, leave it along the same tangent and then turn, narrow
+and curl on their own. Branches may fork again. The common part has the ring layout of Build.lock(), so wrap, tuck, sew and layers work on it.
+Lock numbers (ha.y) drift slowly along the branches, see DRIFT: a branch knows itself, but branches side by side shade each other.
+```
+
+### hairskin.py
+
+```text
+The hair on the head as one skin. The locks are drawn one by one in hair.py; on the skull that made a cap of slices. `one` replaces everything above the places where the hair really parts by one even net of quads:
+from the furrow of the parting along the flow of the hair (`LINES`, the borders between the strips) down to where a lock leaves it. There the lock grows out of the last row, vertex on vertex (`STRIPS`).
+What tells the strips apart on the skull is a soft relief, every furrow with a depth of its own (`DEEP`). The form is the calmed outside of the drawn locks (`Form`), so the outline stays.
+Skin and all that grows out of it are one object, hair_back; hair_fringe keeps the locks that come out from under it. Judge it in the plain solid view without subdivision, also from above.
 ```
 
 ### hem.py
@@ -1410,6 +1436,7 @@ Real people do not float either: they stand, shift their weight, stand again. So
 raise_psd.py: the shoulder of a raised arm. raise_psd.npz (made from the model itself) holds, for sleeves, blouse, yoke and cape, how the cloth lies when an arm goes up; apply() hangs it on
 the meshes as shape keys that follow the arm (bones x_el.L/R and x_sh.L/R: where elbow and shoulder joint are, seen from the chest). h, f, x = how far the elbow is up, forward and to her left of its place at rest, j = how far the
 joint has risen (metres), t = twist of the upper arm against the shoulder.
+The shapes were fitted to the first nets (raise_psd_rest.npz). A part with another net gets them by smooth interpolation (`Carry`); MAP: parts that know their old net themselves.
 Weight of a key: a smooth hat over h (nodes, one key each, the last one stays) times 1, 8 f, 64 f f, 25 (j - .035) and, for sleeve and cape, cos t, sin t, 8 x. They are zero while the upper arm hangs lower than 22 degrees under the horizon.
 ```
 
@@ -1419,6 +1446,16 @@ Weight of a key: a smooth hat over h (nodes, one key each, the last one stays) t
 Shared rig framework for the 3D character. Blender 5.3, metres, Z up, she faces -Y, her LEFT is +X (flower side).
 Design sheet px -> metres:  front(px,py)->(X,Z)   side(px,py)->(Y,Z)   back(px,py)->(X,Z)
 Modules are python files in char/modules/<name>.py exposing build(ctx). They only call ctx.bone / ctx.chain / ctx.mesh.
+Two views of one model, without any switch. The file opens drawn, in real time (build.py `realtime`); a view switched to solid shows clean clay, because the meshes carry the normals of their real form and what is only a line has a
+display colour without opacity (`two_views`, colour type Material). What only the drawing needs, its own normals and the calm canvas of the face (attributes `dn`, `flat`), comes from the modifier `Drawn` in renders and from the
+material of head and ears in the live view (face.live_normal).
+`DENSE`: parts that keep the subdivision of the render in their own mesh, so that their outline is round without it.
+```
+
+### skirt_net.py
+
+```text
+Fine nets for the cloth of the skirt, laid out in the coordinates it is painted in: rows and columns run exactly along the painted trims, and gold lace, cords, bands, suns and vines stand up from the cloth where the picture has them.
 ```
 
 ### skirt24.py
@@ -1475,13 +1512,13 @@ and the ornament on her left (sun flower, black bow, ivory ribbon tails, gold ta
 How it is built, in the order of a sculptor:
 1 the round form. `BALL` is one solid without a corner; the OUTSIDE of all hair of the head lies on it, so the outline is one curve from every side. Panels are drawn on `dome`, the same form a little further in;
   below the ears the back hair lies on a `Curtain` through the big locks.
-2 the groups. Every lock is a flat tapered band (`Build.lock`) along a path measured on the design sheet: back(), front() with the table FRONT, swept() with rows from `band`, side(). `wrap` bends the whole width of a lock onto the form,
-  so panels lie on each other like shingles: calm surface, few clean lines. Big locks own a dynamic chain (`main`) and end at 84 % of their path: their lower half comes apart into three or four pointed locks (`part`)
-  that start inside them, cross and end at different heights. The locks around them (`between`, `peel`) are skinned to one chain or to a blend of two neighbours, so streaming hair stays a full body.
-3 the single strands: strays, flyaways, thin pointed locks laid on what already lies there (`lay`).
-4 the finish, see build(): the finished locks are brought to the ball and to each other. `puff`, `settle`, `level` make the common surface round, `tuck`, `atop`, `hug`, `sew` make sure that one lock lies over the other
-  all the way and touches it, `swell` rounds the outline between temple and brow as seen from the front quarter (it moves the locks along y only), `shell` closes the head under the locks, `parting` draws the line.
-  `layers`: shorter locks and a few loose strands on the long hair behind; `hairroots`: the pointed roots one sees at the hairline when the fringe is blown open, they reach the hairline painted on the face (facedraw.HAIRLINE). Rules: the outline comes only from BALL (+ valley, bed), never from a single lock; no lock ends in the open as a blunt tube;
+2 the groups. On the head every lock is a flat tapered band (`Build.lock` in hairlock.py) along a path measured on the design sheet: front() with the table FRONT, swept() with rows from `band`. `wrap` bends the whole width of a lock onto the form,
+  so panels lie on each other like shingles: calm surface, few clean lines. The long hair is made of wide sheets (hairsheet.py): back() with the tables CREST, TRESS and FREE, the locks over the chest in side() with FALL, BESIDE and LOOSE.
+  Each big sheet owns a dynamic chain, forks between waist and hip and ends in curls of different size; `press` keeps the order in which the bodies pass over each other.
+3 the single strands: a few free ones between the bodies (FREE, LOOSE), the hair-thin ones of the fringe, `flyaways`.
+4 the finish, see build(): the finished locks are brought to the ball and to each other. `puff`, `settle`, `level` make the common surface round, `comb` gives every lock of the front its own height on one calm form
+  (where it faces forward it moves along y only, so the front view keeps its design), `tuck`, `atop`, `hug`, `sew` make sure that one lock lies over the other all the way and touches it, `layers` raises the crests of the
+  bodies behind on the crown, hairskin.py makes one skin of all that lies on the skull, `shell` closes the head under the locks, `parting` draws the line. `hairroots`: the pointed roots one sees at the hairline when the fringe is blown open, they reach the hairline painted on the face (facedraw.HAIRLINE). Rules: the outline comes only from BALL (+ valley, bed), never from a single lock; no lock ends in the open as a blunt tube;
   the points of the fringe over the forehead do not move.
 On the skull hair is rigid to `head`. Long locks use cubic B-spline weights over four links (`skin`) and chain links get shorter inside the curls: curls unroll smoothly.
 
@@ -1515,6 +1552,13 @@ local Z points to the palm side. The rest pose of the bones is the hand of the d
 Puts the hands on the rig: finger bones and the helpers that follow them by themselves (half turns, knuckles, wrist), the skin with its blood and its painted lines, the nails, the thin ink in the webs.
 ```
 
+### handnet.py
+
+```text
+The net of a hand: quads only, rings round every finger and across the palm, shot from inside onto the surface that hands_geo.py describes. The wrist is open.
+surface() keeps the finished net in char/tex/hands until one of the two files changes.
+```
+
 ### hands_tex.py
 
 ```text
@@ -1534,6 +1578,7 @@ Head, ears and neck of the heroine. The skull is lofted from six measured curves
 point, back, and two roundness curves); nose, eye sockets and lips are gentle displacements. The face itself is drawn (char/lib/facedraw.py).
 Shading uses simplified custom normals, so a cel shadow is always one clean shape; skin is transparent to its own shadow rays (`_shell`=1)
 and a hidden caster inside the head throws the shadow on neck, collar and hair.
+In the solid view the face is `polish`ed (no crease, no eyes, no mouth: they are drawn) and the ears are modelled (`ear_form`); every render puts both back on the canvas they were painted for.
 ```
 
 ### lashes.py
@@ -1599,24 +1644,38 @@ Helper bones  x_arm.L/R   turn by .50 of the upper arm   (parent clavicle): slee
               x_rib{k}{j}.L/R  a copy of every chain of the cape without any swing: over a raised arm the chains stay close to it (CALM)
            They are Copy Rotation / Damped Track constraints added right after ctx.finish(); nobody has to animate them, just pose the base bones.
 Raised arms  skinning alone makes a stump of the sleeve cap and a plate of the cape. raise_psd hangs shape keys on sleeves, blouse, yoke, bib and cape that build a round shoulder with the cape gathered on it, from 22 degrees under the horizon
-           upwards. They are stored in char/lib/raise_psd.npz and belong to the shape and the weights of these parts: a part that changes needs NEW KEYS.
+           upwards. They are stored in char/lib/raise_psd.npz and belong to the shape and the weights of these parts: a part
+           whose net changes gets them carried over (raise_psd.Carry; top_relief.Before for sleeves and cape), a part whose shape changes needs NEW KEYS.
 Chains     capelet#00..06 (group capelet.L, front edge -> round her left arm -> back edge), capelet#07..13 (group capelet.R, back edge -> front edge),
            cravat#0..2 (group cravat), jabot, topcord0..2 (loops at her left hip), hipcharm.
 Textures   painted by code in top_tex.py from the same fold lists that shape the cloth; cached in char/tex/top (safe to delete).
 ```
 
+### top_cloth.py
+
+```text
+Made-up cloth of the torso: sheets with a turned, rounded edge, trims that stand up from the cloth, and the folds of the painting as real relief. Picture and relief come from the same strokes, so they can never part.
+```
+
 ### top_geo.py
 
 ```text
-Geometry helpers of top.py: closed cloth slabs from point grids, mesh builder with dense weights, fold fields, torso surface.
+Geometry helpers of top.py: faces and normals of point grids, tubes, buttons, mesh builder with dense weights, fold fields, torso surface.
 ```
 
 ### top_paint.py
 
 ```text
-What is worked on every piece of the upper body (top.py gives the shapes): where the cloth is held, how it falls, where the needle went. One function per piece, each returns a toon material.
+What is worked on every piece of the upper body (top.py gives the shapes): where the cloth is held, how it falls, where the needle went. One function per piece. Each returns its toon material, together with the painting where the net follows what is drawn on it (`Painted`).
 Rules: a fold starts where the cloth is held, is closed by a crease on one side and fades on the other, is deepest near its start and never as long as its neighbour; shade shapes are wedges, not bars;
 every edge has a thickness, a light and a row of stitches.
+```
+
+### top_relief.py
+
+```text
+The same for capelet and sleeves: gathers, hems, cords and the padded suns of the net follow the painting of the piece (`top_paint.Painted`).
+`Before` knows the net a part had when the shapes of the raised arm were fitted to it and carries them over to the net of today (raise_psd.MAP).
 ```
 
 ### top_shape.py
@@ -1629,8 +1688,8 @@ th: 0 = front (-Y), +90 deg = her left (+X), 180 = back.
   waist_xyz(th,z,o)   -> point on that surface pushed outwards by o metres
 Corset and peplum lie 2.5-6 mm OUTSIDE of this surface, so a skirt that stays inside `waist` never pokes through.
   band_path(side,n)   -> centre line (n,3), half-width (n,) of the long black diagonal band, side=+1 her left, -1 her right.
-                         top.py's panel covers its beginning (offset .0060) and dips under the skirt's band between z 1.08 and 1.055;
-                         the skirt module starts its band at z 1.125 with the same width and one gold line 4.2 mm from each edge.
+                         top.py lays out where it begins under the corset, right and left of the peplum (JOINT); the skirt module makes
+                         the whole band from there round the hip, with one gold line 4.2 mm from each edge.
 ```
 
 ### top_tex.py
