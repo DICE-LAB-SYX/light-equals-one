@@ -20,6 +20,8 @@ S: Final[Shot] = Shot("COVER", 440, 444, full=True, spp=256, mblur=False)
 F: Final[int] = 440
 E: Final[int] = 444
 SX: Final[float] = 118.0
+# petals that only peep out behind her hair, her cuff and the baton
+PEEPING: Final[frozenset[int]] = frozenset({20, 29, 38})
 
 def build(shot: Shot) -> None:
     rig = shot.cast()
@@ -53,7 +55,7 @@ def build(shot: Shot) -> None:
         rig=rig,
         f0=f0,
         f1=E + 2,
-        wind=dyn.mix((f0, dyn.sea_breeze(d)), (f0 + 14, dyn.strong_side(d, k=1.15)), (E, dyn.strong_side(d, k=1.0))),
+        wind=dyn.mix((f0, dyn.sea_breeze(d)), (f0 + 14, dyn.strong_side(d, k=0.85)), (E, dyn.strong_side(d, k=0.75))),
         preroll=30,
     )
     # her great moment, as in S24-S27: eyes open and on whoever looks at the picture, amber, the mouth level
@@ -126,6 +128,7 @@ def build(shot: Shot) -> None:
         o.rotation_euler = xyz(rng.uniform(0, 6.28, 3))
         size = 0.050 / longest * float(rng.uniform(0.8, 1.25))
         o.scale = (size, size, size)
+        o.hide_render = k in PEEPING
     _ = toon.set_key(
         direction=(0.42, 0.80, -0.38),
         key="#FFF3E2",
