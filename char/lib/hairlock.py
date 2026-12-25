@@ -238,11 +238,15 @@ class Style:
     bend: float = 0.14
     # which part of the whole hair this lock covers, 0 parting .. 1 tip (None: found from where its root sits)
     span: Span | None = None
-    melt: Span = (0.0, 0.0)  # metres over which (root, tip) dissolve into single hairs
+    melt: Span | None = None  # metres over which (root, tip) dissolve into single hairs; None: only the tips of long hair
     wob: float = 0.0  # how unevenly wide the lock is
     steady: bool = False  # hangs on its chain as evenly as the big bodies do, see Build.steady_u()
 
 PLAIN: Final[Style] = Style()
+# the bags of the hair that hangs below her shoulders: flat locks that keep clear of the skirt and end in single hairs.
+# What hangs in front of her lies on her chest and needs no room there
+HANGING: Final[frozenset[str]] = frozenset({"back", "mid", "inner", "front", "wisp", "fly_f"})
+BEHIND: Final[frozenset[str]] = HANGING - {"front"}
 
 @final
 @dataclass(slots=True)
@@ -541,7 +545,9 @@ class Build:
             f1, f2 = self.rng.random(2) * 6.28
             ws = ws * (1 + wob * (np.sin(f1 + t * ls * 17) + 0.6 * np.sin(f2 + t * ls * 39)) * ss(0.02, 0.25, t))
             r = r + s * (ws * wob * 1.3 * np.sin(f2 + t * ls * 13) * ss(0.05, 0.35, t) * (1 - ss(0.8, 1.0, t)))[:, None]
-        hs = ws * tab(h) * 0.85
+        if bag in BEHIND:
+            r = off_skirt(r, 0.016 + 0.7 * ws)
+        hs = ws * tab(h) * (0.62 if bag in HANGING else 0.85)
         kk = tab(style.k)
         x, y, u, nt = SEC[sec]
         m = len(x)
@@ -637,7 +643,7 @@ class Build:
             return np.r_[np.repeat(q[:-1], m), q[-1]]
 
         end = np.minimum(ls * (1 - t), 0.3)
-        melt = style.melt
+        melt = style.melt or (0.0, 0.055 if bag in HANGING else 0.0)
         mt = per(
             np.maximum(
                 1 - ss(0, melt[0] + 1e-6, t * ls) if melt[0] else 0 * t,
