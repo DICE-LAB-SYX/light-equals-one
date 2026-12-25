@@ -2,15 +2,53 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, partial
 import itertools
 import math
 import os
 from typing import Final, NamedTuple, final
 
-from char.lib import facedraw, flower, hairlook, toon
-from char.lib.rig import ROUND, SUB, Ctx, Faces, Weights, smooth_nodes, subdivided, sweep
-from common.bl import layer, mesh, uv
+from char.lib import facedraw, flower, hairlook, hairskin, toon
+from char.lib.hairlock import (
+    C0,
+    HA,
+    HBB,
+    HBF,
+    HC,
+    INK,
+    SEC,
+    Build,
+    Facing,
+    Lock,
+    Profile,
+    Rim,
+    Span,
+    Strand,
+    Style,
+    Swing,
+    Table,
+    added,
+    aim,
+    along,
+    bed,
+    body_n,
+    dense,
+    frame,
+    hull_n,
+    joined,
+    on_hull,
+    plen,
+    read,
+    slope,
+    soft,
+    ss,
+    strike,
+    unit,
+    way,
+)
+from char.lib.hairsheet import Branch, Fork, Ridge, Sheet, relief, sheet, tab, uncross
+from char.lib.rig import ROUND, Ctx, Faces, Weights, sweep
+from common.bl import layer, mesh
 from common.kinds import F64, U8, Ints, Point
 from common.paths import ROOT
 from common.say import say
@@ -20,100 +58,29 @@ from mathutils.bvhtree import BVHTree
 from mathutils.interpolate import poly_3d_calc
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator, RectBivariateSpline
-from scipy.ndimage import gaussian_filter, map_coordinates, maximum_filter, minimum_filter
+from scipy.ndimage import (
+    gaussian_filter,
+    gaussian_filter1d,
+    map_coordinates,
+    maximum_filter,
+    maximum_filter1d,
+    minimum_filter,
+)
+from scipy.sparse import coo_matrix
 
 R_: Final[str] = ROOT
 TEX: Final[str] = R_ + "/char/tex/hair"
 
-type Points = F64 | Sequence[Sequence[float] | F64]
-type Span = tuple[float, float]
-# (place, value) in rising places; a Profile may also be one value for the whole length
-type Table = Sequence[tuple[float, float]]
-type Profile = float | Table
-# points -> the direction in which the face of a lock looks there
-type Facing = Callable[[F64], F64]
-# (share of the length, place across -1..1) -> extra lift in metres
+# (place along, place across -1..1) -> extra lift in metres
 type Edge = Callable[[F64, F64], F64]
-# one chain, or several with their shares
-type Chains = str | Sequence[tuple[str, float]] | None
-
-def unit(v: F64) -> F64:
-    return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
-
-def ss(a: float | F64, b: float | F64, x: F64) -> F64:
-    t = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1)
-    return t * t * (3 - 2 * t)
-
-def ss1(a: float, b: float, x: float) -> float:
-    return float(ss(a, b, np.asarray(x, float)))
-
-def added(steps: F64) -> F64:
-    """0 and how far one has come after every step"""
-    return np.r_[0, np.cumsum(steps)]
-
-def way(ps: F64) -> F64:
-    """metres from the first point of a path to each of its points"""
-    return added(np.linalg.norm(np.diff(ps, axis=0), axis=1))
-
-def read(q: F64, t: F64, ps: F64) -> F64:
-    """the points p, known at the places t, read at the places q"""
-    return np.stack([np.interp(q, t, ps[:, j]) for j in range(3)], 1)
-
-def along(t: F64, rows: Table) -> F64:
-    return np.interp(t, [a for a, _ in rows], [b for _, b in rows])
-
-def soft(v: F64, kernel: F64) -> F64:
-    """v blurred with a kernel of odd length; beyond its ends it goes on as it ended"""
-    return np.convolve(np.pad(v, len(kernel) // 2, "edge"), kernel, "valid")
-
-def strike(tree: BVHTree, start: F64, d: F64, far: float) -> float | None:
-    """how far a ray from `start` along d runs until it hits, None if it hits nothing within `far` metres"""
-    return tree.ray_cast(start.tolist(), d.tolist(), far)[3]
 
 def solid(o: bpy.types.Object) -> BVHTree:
     """the surface of a finished part, for rays"""
     me = mesh(o)
     return BVHTree.FromPolygons([v.co[:] for v in me.vertices], [p.vertices[:] for p in me.polygons])
 
-def joined(ws: dict[str, list[tuple[Ints, F64]]]) -> Weights:
-    """what every bone holds, gathered over all pieces"""
-    return [(bn, np.concatenate([i for i, _ in q]), np.concatenate([w for _, w in q])) for bn, q in ws.items()]
-
 def part_of(ctx: Ctx, name: str) -> bpy.types.Object | None:
     return next((o for o in ctx.objs if o.name == name), None)
-
-# ------------------------------------------------------------------ outer hull of the hair on the skull (from the
-# three silhouettes)
-C0: Final[F64] = np.array([0, 0.012, 1.594])
-HA: Final[float] = 0.0975
-HBF: Final[float] = 0.1075
-HBB: Final[float] = 0.1185
-HC: Final[float] = 0.1160
-HL: Final[float] = 0.110  # her left side under the flower, wider than the right one
-
-def _g(ps: F64) -> F64:
-    d = np.asarray(ps, float) - C0
-    h = np.hypot(d[..., 0], d[..., 1]) + 1e-9
-    sy = d[..., 1] / h
-    sx = d[..., 0] / h
-    b = np.where(sy > 0, HBB, HBF)
-    a = HA + (HL - HA) * ss(0.55, 0.90, sx) * ss(0.100, 0.060, d[..., 2])
-    r = 1 / np.sqrt((sx / a) ** 2 + (sy / b) ** 2)
-    p = 2 + 0.3 * np.clip(sy, 0, 1) ** 2
-    return ((h / r) ** p + (np.abs(d[..., 2]) / HC) ** p) ** (1 / p)
-
-def slope(f: Callable[[F64], F64], ps: F64, e: float) -> F64:
-    """direction in which f rises, by differences over e metres to both sides"""
-    return unit(np.stack([f(ps + e * np.eye(3)[k]) - f(ps - e * np.eye(3)[k]) for k in range(3)], -1))
-
-def hull_n(ps: F64) -> F64:
-    return slope(_g, np.asarray(ps, float), 1e-4)
-
-def on_hull(p: F64, off: float = 0.0) -> F64:
-    """radial projection to the hull, then `off` metres outwards"""
-    ps = np.asarray(p, float)
-    q = C0 + (ps - C0) / _g(ps)[..., None]
-    return q + hull_n(q) * off
 
 def az(deg: float, z: float = C0[2], off: float = 0.0) -> F64:
     """point at azimuth deg (0 = back, 90 = her left, -90 = her right, 180 = front) on the hull at height z"""
@@ -154,1076 +121,68 @@ def _put(p: str, arr: U8) -> str:
         os.remove(t)
     return p
 
-INK: Final[str] = "#54200F"  # the line where hair ends against something else
+def even_nape(b: Build, crown: dict[str, Sheet]) -> None:
+    """level() ends a little over the widest place of the head and left a ledge there, all round the back: the one
+    straight bar of light. Here the outside of the back runs from the crown to the nape as one curve: seen from the
+    axis, its distance by height is laid through a smooth line for every direction, and all bodies of a place move by
+    the difference. The steps between them stay"""
+    tree = surface(b, ("back",))
+    turns = np.arange(-104.0, 104.1, 4.0)  # 0 = straight behind her, + = her left
+    zs = np.arange(1.450, 1.6951, 0.0035)
+    a, z = np.meshgrid(np.radians(turns), zs, indexing="ij")
+    o = np.stack([np.sin(a), np.cos(a), 0 * a], -1)
+    ps = np.stack([0 * a, 0 * a + C0[1], z], -1)
+    rs = np.array(
+        [[0.25 - (strike(tree, p + u * 0.25, -u, 0.25) or math.nan) for p, u in zip(p_, u_)] for p_, u_ in zip(ps, o)]
+    )
+    ok = np.isfinite(rs)
+    rs = np.where(ok, rs, 0)
+    rs = gaussian_filter(rs, (1.6, 0.8)) / np.maximum(gaussian_filter(ok * 1.0, (1.6, 0.8)), 1e-6)
+    t = np.linspace(-1, 1, len(zs))
+    w = 0.25 + ss(1.0, 0.75, np.abs(t))
 
-# ------------------------------------------------------------------ lofted locks
-@final
-class Section(NamedTuple):
-    """what one sees where a lock is cut across: first its upper side, then its underside"""
+    def smoothed(r: F64) -> F64:
+        curve: F64 = np.polyfit(t, r, 6, w=w)
+        return np.asarray(np.polyval(curve, t), float)
 
-    x: F64
-    y: F64
-    round: F64  # way round the section, -1..1 upper side, 1..3 underside
-    upper: int  # so many points belong to the upper side
+    d = np.array([smoothed(r) - r for r in rs])
+    d = np.clip(d, -0.0035, 0.0035) * ss(1.475, 1.520, zs) * ss(1.690, 1.665, zs) * ss(88, 60, np.abs(turns))[:, None]
+    say("HAIR nape evened by", np.round([1000 * d.min(), 1000 * d.max()], 1), "mm")
+    for e in crown.values():
+        v = b.points(e.lock)
+        out = v[:, :2] - C0[:2]
+        f = np.degrees(np.arctan2(out[:, 0], out[:, 1]))
+        at = [(f - turns[0]) / 4.0, (v[:, 2] - zs[0]) / 0.0035]
+        q = map_coordinates(d, at, order=1, mode="constant")
+        v[:, :2] += out / np.linalg.norm(out, axis=1)[:, None] * q[:, None]
 
-def _sec(
-    nt: int, nb: int, r: float = -0.12, p: float = 2.5, q: float = 0.62, bot: float = 0.42, rg: float = 0.20
-) -> Section:
-    x = np.sin(np.linspace(-1, 1, nt) * math.pi / 2)
-    y = (1 - np.abs(x) ** p) ** q * (1 - rg * np.abs(x - r))
-    y /= y.max()
-    xb = np.linspace(1, -1, nb + 2)[1:-1]
-    yb = -bot * (1 - np.abs(xb) ** 2.2) ** 0.6
-    return Section(np.concatenate([x, xb]), np.concatenate([y, yb]), np.concatenate([x, 2 - xb, [3.0]]), nt)
-
-SEC: Final[dict[str, Section]] = {
-    "wide": _sec(9, 3, -0.12, 3.2, 0.70, 0.36),
-    "mid": _sec(7, 3, 0.1, 2.9, 0.68, 0.40),
-    "thin": _sec(4, 2, 0, 2.2, 0.6, 0.8),
-    "both": _sec(7, 4, -0.1, 2.4, 0.62, 0.85),
-    "hair": _sec(3, 0, 0, 2.0, 1.0),
-    # thin bands without a step at the border
-    "flat": _sec(15, 3, 0.0, 2.0, 0.80, 0.30, 0.0),
-    "leaf": _sec(9, 3, 0.0, 2.2, 0.75, 0.45, 0.08),
-    # her front hair
-    "blade": _sec(13, 3, 0.0, 2.2, 0.70, 0.30, 0.0),
-    "hairline": _sec(5, 2, 0.0, 2.2, 0.65, 0.7, 0.0),
-}
-
-@final
-@dataclass(slots=True)
-class Bag:
-    """collects locks that share material and ink width; becomes one mesh. One array per lock in every list"""
-
-    points: list[F64] = field(default_factory=list)
-    faces: Faces = field(default_factory=list)
-    size: int = 0  # points of all locks
-    weights: dict[str, list[tuple[Ints, F64]]] = field(default_factory=dict)
-    # per corner: place on the strand maps, (across, along) on the lock, tone
-    strands: list[F64] = field(default_factory=list)
-    place: list[F64] = field(default_factory=list)
-    tone: list[F64] = field(default_factory=list)
-    # per point: width of the ink line, (share of the hair, number of the lock, metres to the tip), thinness, turn of
-    # the surface, how far it dissolves into single hairs, metres from the root, 1 = throws no shadow
-    ink: list[F64] = field(default_factory=list)
-    hair: list[F64] = field(default_factory=list)
-    thin: list[F64] = field(default_factory=list)
-    turn: list[F64] = field(default_factory=list)
-    melt: list[F64] = field(default_factory=list)
-    start: list[F64] = field(default_factory=list)
-    light: list[F64] = field(default_factory=list)
-
-    def owners(self) -> Ints:
-        """for every face the number of the lock it belongs to"""
-        return np.searchsorted(np.cumsum([len(v) for v in self.points]), [f[0] for f in self.faces], "right")
-
-    def flush(self, ctx: Ctx, name: str, mat: bpy.types.Material, outline: float) -> None:
-        if not self.size:
-            return
-        vs = np.concatenate(self.points)
-        ws = joined(self.weights)
-        tot = np.zeros(len(vs))
-        for _, i, w in ws:
-            np.add.at(tot, i, w)
-        assert tot.min() > 0.98, (name, tot.min(), tot.max())
-        assert tot.max() < 1.02, (name, tot.min(), tot.max())
-        o = ctx.mesh(
-            name=name,
-            v=vs,
-            fs=self.faces,
-            mats=mat,
-            weights=ws,
-            uv=np.concatenate(self.strands),
-            outline=outline,
-            line=INK,
-            thick_w=np.concatenate(self.ink),
-            normals="keep",
-        )
-        me = mesh(o)
-        uv(me, "HL").foreach_set("uv", np.concatenate(self.place).astype(np.float32).ravel())
-        layer(me, "tone", "FLOAT", "CORNER").data.foreach_set("value", np.concatenate(self.tone).astype(np.float32))
-        me.uv_layers.active_index = 0
-        for k, q in (("ha", np.concatenate(self.hair)), ("mn", hull_n(vs))):
-            layer(me, k, "FLOAT_VECTOR", "POINT").data.foreach_set("vector", q.astype(np.float32).ravel())
-        for k, q in (
-            ("wd", np.concatenate(self.thin)),
-            ("ph", np.concatenate(self.turn)),
-            ("mt", np.concatenate(self.melt)),
-            ("rd", np.concatenate(self.start)),
-            ("mw", 0.75 * ss(1.40, 1.50, vs[:, 2])),
-            ("ishair", np.ones(len(vs))),
-        ):
-            layer(me, k, "FLOAT", "POINT").data.foreach_set("value", q.astype(np.float32))
-        th = np.concatenate(self.light)
-        g = o.vertex_groups.new(name="_shell")  # hair-thin strands throw no shadow at all, slim ones none on the face
-        for v_ in (1.0, 0.3):
-            i = np.where(np.abs(th - v_) < 0.01)[0]
-            if len(i):
-                g.add([int(k) for k in i], v_, "REPLACE")
-
-@final
-@dataclass(frozen=True, slots=True)
-class Style:
-    """how a lock looks and what holds it, apart from its path and its widths"""
-
-    chains: Chains = None  # None: rigid with the head
-    rigid: Span | None = None  # (z0,z1): fully head above z1 falling to 0 at z0
-    tone: Profile = 0.0
-    under: float = 0.6  # so much darker is the underside
-    line: float = 1.0
-    facing: Facing | None = None
-    hold: float = 1.0  # how strongly the normal keeps to `facing`
-    twist: Profile = 0.0
-    k: Profile = 0.0  # lateral curvature 1/m
-    tw_root: float = 0.06
-    tw_tip: float = 0.16
-    root: float = 0.35
-    bend: float = 0.14
-    offm: Table | None = None  # extra lift along the normal by the way from the root, both in metres
-    # which part of the whole hair this lock covers, 0 parting .. 1 tip (None: found from where its root sits)
-    span: Span | None = None
-    melt: Span | None = None  # metres over which (root, tip) dissolve into single hairs
-    wob: float = 0.0  # how unevenly wide the lock is
-    # surface of the hair below: where the lock goes under it, its strands end one by one and not along a hard line
-    sink: BVHTree | None = None
-
-PLAIN: Final[Style] = Style()
-
-@final
-@dataclass(slots=True)
-class Lock:
-    """a finished lock: its place in its bag, and per ring of points its middle, side, normal and measures"""
-
-    bag: str
-    index: int
-    sec: str
-    rings: int  # the last one is the tip, a single point
-    line: F64
-    share: F64  # of the length
-    side: F64
-    normal: F64
-    width: F64
-    height: F64
-    tone: F64
-    length: float
-    span: Span
-    style: Style
-
-    def rows(self) -> tuple[int, int]:
-        """rings before the tip, points in each"""
-        return self.rings - 1, len(SEC[self.sec].x)
-
-@final
-@dataclass(slots=True)
-class Strand:
-    """middle line of a big lock, from which smaller ones branch off"""
-
-    line: F64
-    length: float
-    facing: Facing
-    rigid: Span | None = None
-    width: float = 0.0
-    tone: Profile = 0.0
-    bag: str = "back"
-    axes: tuple[F64, F64, F64] | None = None  # tangent, side, normal of every 4th point, once somebody asks
-
-@final
-@dataclass(frozen=True, slots=True)
-class Swing:
-    """how a chain moves, see Ctx.chain"""
-
-    stiff: float
-    damp: float
-    grav: float
-    wind: float
-    radius: float
-
-@final
-@dataclass(frozen=True, slots=True)
-class Rim:
-    """border of a front lock that lies on the skin and gets a drawn line"""
-
-    line: F64
-    normal: F64
-    along: F64
-    z0: float
-    top: float  # height of the point where the borders of two locks meet
-    swell: float  # how much the line grows there
-    chain: str
-    rigid: Span | None
-
-def dense(p: Points, n: int = 600, al: float = 0.62) -> F64:
-    """C2 spline through the control points, uniform arc length"""
-    ps = np.asarray(p, float)
-    t = added(np.linalg.norm(np.diff(ps, axis=0), axis=1) ** al)
-    qs = CubicSpline(t, ps, bc_type="natural")(np.linspace(0, float(t[-1]), n * 3)) if len(ps) > 2 else ps
-    d = way(qs)
-    return read(np.linspace(0, float(d[-1]), n), d, qs)
-
-def off_skirt(rs: F64, m: F64) -> F64:
-    """push points of the lower locks out of the skirt (measured half axes by height), m = clearance in metres per
-    point"""
-    z = rs[:, 2]
-    a = np.interp(z, [0.70, 0.80, 0.90, 1.0, 1.10], [0.345, 0.300, 0.245, 0.180, 0.130]) + m
-    b = np.interp(z, [0.70, 0.80, 0.90, 1.0, 1.10], [0.247, 0.203, 0.153, 0.107, 0.066]) + m
-    r = np.sqrt((rs[:, 0] / a) ** 2 + (np.maximum(rs[:, 1], 0) / b) ** 2)
-    k = np.where((z < 1.08) & (rs[:, 1] > -0.02), np.maximum(1 / np.maximum(r, 0.3), 1), 1.0)
-    k = soft(k, np.ones(5) / 5)
-    q = rs.copy()
-    q[:, :2] *= k[:, None]
-    return q
-
-def swirl(ps: F64, t0: float, deg: float, n: int = 240) -> F64:
-    """turn the end of a path (beyond fraction t0) round the vertical axis, so that curls open in different
-    directions"""
-    ds = dense(ps, n)
-    k = int(t0 * (n - 1))
-    t = np.clip((np.arange(n) / (n - 1) - t0) / (1 - t0), 0, 1)
-    a = np.radians(deg) * t * t * (3 - 2 * t)
-    d = ds - ds[k]
-    c, q = np.cos(a), np.sin(a)
-    rs = np.stack([d[:, 0] * c - d[:, 1] * q, d[:, 0] * q + d[:, 1] * c, d[:, 2]], 1)
-    ds = np.where((np.arange(n) > k)[:, None], ds[k] + rs, ds)
-    return ds[np.r_[0 : n - 1 : 6, n - 1]]
-
-def plen(p: Points) -> float:
-    return float(np.linalg.norm(np.diff(dense(p), axis=0), axis=1).sum())
-
-def curved(ds: F64, d: F64, blur: int) -> F64:
-    """how tightly a path bends (1/m); d: the way to each of its points"""
-    t_ = unit(np.gradient(ds, axis=0))
-    k = np.linalg.norm(np.gradient(t_, axis=0), axis=1) / (np.gradient(d) + 1e-12)
-    return soft(k, np.ones(blur) / blur)
-
-def resample(p: Points, n: int, bend: float = 0.14, tip: float = 2.4) -> tuple[F64, F64, float]:
-    """n points along the path, denser in tight curves and at the tip"""
-    ds = dense(p)
-    d = way(ds)
-    k = curved(ds, d, 25)
-    ls = float(d[-1])
-    t = d / ls
-    rho = (1 + bend * np.minimum(k, 40) + tip * np.clip((t - 0.85) / 0.12, 0, 1)) * (1 + 2.3 * ss(1.47, 1.56, ds[:, 2]))
-    c = added((rho[1:] + rho[:-1]) / 2 * np.diff(d))
-    q = np.interp(np.linspace(0, 1, n), c / float(c[-1]), t)
-    return read(q, t, ds), q, ls
-
-def body_n(ps: F64) -> F64:
-    """outward direction away from the body axis, blended into the hull normal on the head"""
-    o = unit(np.stack([ps[:, 0], ps[:, 1], np.zeros(len(ps))], 1))
-    f = ss(1.46, 1.58, ps[:, 2])[:, None]
-    return unit(o * (1 - f) + hull_n(ps) * f)
-
-def frame(ps: F64, field: F64, hold: float = 1.0, twist: F64 | None = None) -> tuple[F64, F64, F64]:
-    """tangent, side, normal. The normal follows `field` where that is well defined and is transported smoothly round
-    curls"""
-    tn = unit(np.gradient(ps, axis=0))
-    fp = field - tn * (field * tn).sum(1, keepdims=True)
-    m = np.linalg.norm(fp, axis=1)
-    ns = np.zeros_like(ps)
-    ns[0] = unit(fp[0])
-    for i in range(1, len(ps)):
-        n: F64 = ns[i - 1] - tn[i] * ns[i - 1].dot(tn[i])
-        n = unit(n)
-        f = unit(fp[i])
-        c = hold * 0.35 * m[i] ** 4 * (1 if f.dot(n) > -0.2 else 0)
-        ns[i] = unit(n * (1 - c) + f * c)
-        ns[i] = unit(ns[i] - tn[i] * ns[i].dot(tn[i]))
-    sd = np.cross(tn, ns)
-    if twist is not None and np.any(twist):
-        c, s = np.cos(twist)[:, None], np.sin(twist)[:, None]
-        sd, ns = sd * c + ns * s, ns * c - sd * s
-    return tn, sd, ns
-
-LONG: Final[tuple[str, ...]] = ("back", "mid", "inner", "front", "wisp", "stray", "fly")
-
-def dive(vs: F64, ns: F64, m: int, tree: BVHTree) -> F64:
-    """1 for the points of a lock that lie on or under the surface `tree`, 0 from .8 mm above it (or where there is
-    nothing); it rises over the last four rings before such a place, so the strands taper out"""
-    o = np.zeros(len(vs))
-    for i in range(len(vs)):
-        n: F64 = ns[min(i // m, len(ns) - 1)]
-        if (h := strike(tree, vs[i] + n * 0.030, -n, 0.055)) is not None:
-            o[i] = 1 - ss1(0.0001, 0.0008, h - 0.030)
-    rows = o[: len(vs) // m * m].reshape(-1, m)
-    r = rows.copy()
-    for k in range(1, 5):
-        # not where it comes out again: there the lock above covers its beginning
-        r[:-k] = np.maximum(r[:-k], rows[k:] * (1 - k / 5))
-    o[: r.size] = r.ravel()
-    return o
-
-@final
-class Build:
-    def __init__(self, ctx: Ctx) -> None:
-        self.ctx: Ctx = ctx
-        self.rng: np.random.Generator = np.random.default_rng(56)
-        self.bags: dict[str, Bag] = {}
-        self.paths: dict[str, Strand] = {}
-        self.log: list[Lock] = []
-        self.named: dict[str, Lock] = {}
-        self.firm: set[tuple[str, int]] = set()  # (bag, number) of locks that puff() leaves where they are
-        self.rims: list[Rim] = []
-
-    def bag(self, k: str) -> Bag:
-        return self.bags.setdefault(k, Bag())
-
-    def points(self, e: Lock) -> F64:
-        """the points of a finished lock as they lie in its bag, to be moved in place"""
-        return self.bags[e.bag].points[e.index]
-
-    def chain(
-        self, name: str, p: Points, nodes: int, swing: Swing, group: str, t0: float = 0.0, dens: float = 0.09
-    ) -> None:
-        """dynamic chain along path p from fraction t0 to the tip; links get shorter inside the curls, so that a curl
-        opens smoothly in the wind"""
-        ds = dense(p)
-        d = way(ds)
-        rho = 1 + dens * np.minimum(curved(ds, d, 41), 30)
-        c = added((rho[1:] + rho[:-1]) / 2 * np.diff(d))
-        c0 = float(np.interp(t0 * float(d[-1]), d, c))
-        q = np.interp(np.linspace(c0, float(c[-1]), nodes), c, d)
-        _ = self.ctx.chain(
-            name=name,
-            parent="head",
-            pts=read(q, d, ds),
-            stiff=swing.stiff,
-            damp=swing.damp,
-            grav=swing.grav,
-            wind=swing.wind,
-            radius=swing.radius,
-            group=group,
-        )
-
-    def chain_u(self, name: str, qs: F64) -> F64:
-        """parameter on the chain for the points qs of a lock. The nearest point alone jumps inside a curl (and tears
-        the skin there), so the whole lock is matched at once:
-        smallest distance, with u rising as steadily as the arc length (dynamic programming over 160 places)"""
-        p = self.nodes(name)
-        p = smooth_nodes(p) if subdivided(name) and len(p) > 3 else p
-        ks = len(p) - 1
-        n = len(qs)
-        m = 160
-        u = np.linspace(0, 1, m)
-        q = u * ks
-        k = np.minimum(q.astype(int), ks - 1)
-        c = p[k] + (q - k)[:, None] * (p[k + 1] - p[k])
-        s_u = np.interp(q, np.arange(ks + 1), way(p))
-        d = ((qs[:, None] - c[None]) ** 2).sum(-1) / 0.006**2
-        ds = np.linalg.norm(np.diff(qs, axis=0), axis=1)
-        up = s_u[None, :] - s_u[:, None]  # up[a,b]: chain length from place a to place b
-        js: F64 = d[0].copy()
-        back = np.zeros((n, m), int)
-        for i in range(1, n):
-            h = max(ds[i - 1], 1e-4)
-            ts = ((up - h) / (h + 0.003)) ** 2 * (h / 0.012) * 5
-            ts = np.where(up < -1e-9, 1e9, ts + np.maximum(0, up - 1.7 * h - 0.0025) * 4e4)
-            x = js[:, None] + ts
-            back[i] = x.argmin(0)
-            js = x.min(0) + d[i] * min(1.0, h / 0.012)
-        j = int(js.argmin())
-        out = np.zeros(n)
-        for i in range(n - 1, -1, -1):
-            out[i] = u[j]
-            j = back[i, j]
-        if n > 4:
-            g = np.array([0.25, 0.5, 0.25])
-            out = np.maximum.accumulate(soft(out, g))
-            out = soft(out, g)
-        return out
-
-    def nodes(self, name: str) -> F64:
-        return self.ctx.chains[name].pts
-
-    def skin(self, name: str, u: F64) -> Weights:
-        """cubic B-spline weights over four links (Ctx.chain_w blends only two): curls unroll as one smooth arc
-        instead of a saw-tooth. Short stiff chains keep chain_w"""
-        ks = len(self.nodes(name)) - 1
-        sub = subdivided(name) and ks > 2
-        if not sub and ks < 6:
-            return self.ctx.chain_w(name, u)
-        if sub:
-            ks *= SUB
-        x = np.clip(u, 0, 1) * ks
-        ws = np.zeros((ks, len(x)))
-        for i in range(-2, ks + 2):
-            d = np.abs(x - (i + 0.5))
-            ws[min(max(i, 0), ks - 1)] += np.where(
-                d < 1, 2 / 3 - d * d + d**3 / 2, np.where(d < 2, (2 - d) ** 3 / 6, 0)
-            )
-        ws /= ws.sum(0)
-        return [
-            (f"{name}.{k // SUB:02d}~{k % SUB}" if sub else f"{name}.{k:02d}", np.where(w > 1e-3)[0], w[w > 1e-3])
-            for k, w in enumerate(ws)
-            if (w > 1e-3).any()
-        ]
-
-    def lock(
-        self,
-        bag: str,
-        p: Points,
-        w: Profile,
-        h: Profile = 0.3,
-        sec: str = "mid",
-        n: int = 36,
-        style: Style = PLAIN,
-    ) -> Lock:
-        """p control points (root..tip); w half width: scalar or [(t,w),...]; h thickness/width ratio (scalar or
-        table)"""
-        long = bag.replace("_f", "") in LONG
-        melt = ((0.0, 0.055) if long else (0.0, 0.0)) if style.melt is None else style.melt
-        bs = self.bag(bag)
-        r, t, ls = resample(p, n, style.bend)
-
-        def tab(q: Profile) -> F64:
-            return np.full(n, float(q)) if isinstance(q, (int, float)) else along(t, q)
-
-        fld = style.facing(r) if style.facing else body_n(r)
-        _tns, s, ns = frame(r, fld, style.hold, tab(style.twist) if style.twist else None)
-        if offm := style.offm:
-            lift = PchipInterpolator([a for a, _ in offm], [b for _, b in offm])
-            r = r + ns * lift(np.minimum(t * ls, offm[-1][0]))[:, None]
-        ws = tab(w)
-        if isinstance(w, (int, float)):
-            # locks that leave another one begin and end as a point
-            ws = ws * (
-                np.interp(t, [0, 0.10, 0.35, 0.70, 0.88, 1], [style.root, 0.75, 1, 0.80, 0.42, 0])
-                if style.root > 0.1
-                else np.interp(
-                    t, [0, 0.08, 0.20, 0.36, 0.54, 0.70, 0.83, 0.93, 1], [0, 0.18, 0.55, 1, 0.97, 0.82, 0.55, 0.26, 0]
-                )
-            )
-        if wob := style.wob:
-            f1, f2 = self.rng.random(2) * 6.28
-            ws = ws * (1 + wob * (np.sin(f1 + t * ls * 17) + 0.6 * np.sin(f2 + t * ls * 39)) * ss(0.02, 0.25, t))
-            r = r + s * (ws * wob * 1.3 * np.sin(f2 + t * ls * 13) * ss(0.05, 0.35, t) * (1 - ss(0.8, 1.0, t)))[:, None]
-        if long and bag != "front":
-            r = off_skirt(r, 0.016 + 0.7 * ws)
-        hs = ws * tab(h) * (0.62 if long else 0.85)
-        kk = tab(style.k)
-        x, y, u, nt = SEC[sec]
-        m = len(x)
-        a = x[None] * ws[:, None]
-        kk = np.maximum(np.abs(kk), 1e-4) * np.where(kk < 0, -1, 1)
-        ang = a * kk[:, None]
-        lat = np.sin(ang) / kk[:, None]
-        dn = -(1 - np.cos(ang)) / kk[:, None]
-        yy = y[None] * hs[:, None]
-        vs = (
-            r[:, None]
-            + s[:, None] * (lat + yy * np.sin(ang))[..., None]
-            + ns[:, None] * (dn + yy * np.cos(ang))[..., None]
-        )[:-1].reshape(-1, 3)
-        vs = np.concatenate([vs, r[-1:]])
-        nr = n - 1
-        tip = nr * m
-        base = bs.size
-        i, j = np.meshgrid(np.arange(nr - 1), np.arange(m), indexing="ij")
-        i, j = i.ravel(), j.ravel()
-        j1 = (j + 1) % m
-        q = np.stack([i * m + j, i * m + j1, (i + 1) * m + j1, (i + 1) * m + j], 1)
-        # strand maps at true scale: x across in metres round the section, v = metres from the root. Towards the ends
-        # the hairs draw together only half as much as the lock does, the others stop at its edge
-        q0, v0 = self.rng.random(2)
-        wt = 0.55 * ws.max() + 0.45 * ws
-        us = q0 + u[None] * wt[:, None] / (hairlook.WMM / 1000)
-        vv = v0 + t * ls / (hairlook.HMM / 1000)
-        x01 = np.concatenate([(x[:nt] + 1) / 2, 1 + (1 - x[nt:]) / 2, [2.0]])
-        uvq = np.stack(
-            [
-                np.stack([us[i, j], vv[i]], 1),
-                np.stack([us[i, j + 1], vv[i]], 1),
-                np.stack([us[i + 1, j + 1], vv[i + 1]], 1),
-                np.stack([us[i + 1, j], vv[i + 1]], 1),
-            ],
-            1,
-        )
-        bot = j >= nt - 1
-        hlq = np.stack(
-            [
-                np.stack([x01[j], t[i]], 1),
-                np.stack([x01[j + 1], t[i]], 1),
-                np.stack([x01[j + 1], t[i + 1]], 1),
-                np.stack([x01[j], t[i + 1]], 1),
-            ],
-            1,
-        )
-        tn = tab(style.tone)
-        under = style.under
-        tq = np.stack([tn[i], tn[i], tn[i + 1], tn[i + 1]], 1)
-        tq = np.where(bot[:, None], np.clip(tq + under, min(under, 0), 1), tq)
-        kj = np.arange(m)
-        r0 = (nr - 1) * m
-        tri = np.stack([r0 + kj, r0 + (kj + 1) % m, np.full(m, tip)], 1)
-        uvt = np.stack(
-            [
-                np.stack([us[-2, kj], np.full(m, vv[-2])], 1),
-                np.stack([us[-2, kj + 1], np.full(m, vv[-2])], 1),
-                np.stack([(us[-1, kj] + us[-1, kj + 1]) / 2, np.full(m, vv[-1])], 1),
-            ],
-            1,
-        )
-        hlt = np.stack(
-            [
-                np.stack([x01[kj], np.full(m, t[-2])], 1),
-                np.stack([x01[kj + 1], np.full(m, t[-2])], 1),
-                np.stack([(x01[kj] + x01[kj + 1]) / 2, np.ones(m)], 1),
-            ],
-            1,
-        )
-        bt = kj >= nt - 1
-        last = float(tn[-1])
-        tt = np.where(bt[:, None], np.clip(last + under, min(under, 0), 1), last) * np.ones((m, 3))
-        bs.faces += [tuple(f) for f in (q + base).tolist()]
-        bs.faces += [tuple(f) for f in (tri + base).tolist()]
-        bs.faces.append(tuple(c + base for c in reversed(range(m))))
-        bs.strands += [uvq.reshape(-1, 2), uvt.reshape(-1, 2), np.stack([us[0, :m][::-1], np.full(m, vv[0])], 1)]
-        bs.place += [hlq.reshape(-1, 2), hlt.reshape(-1, 2), np.full((m, 2), (1.5, 0.0))]
-        bs.tone += [tq.ravel(), tt.ravel(), np.full(m, float(np.clip(tn[0] + under, min(under, 0), 1)))]
-        lw = (
-            style.line
-            * np.clip(ss(-0.001, style.tw_root, t), 0.0, 1) ** (1 if style.tw_root < 0.2 else 1.6)
-            * np.clip((1 - t) / style.tw_tip, 0, 1) ** 0.75
-        )
-        lw = lw * np.clip(ws / 0.0045, 0.25, 1) ** 0.5
-        bs.ink.append(np.r_[np.repeat(lw[:-1], m), 0.0])
-        z0 = float(r[0, 2])
-        a0, b0 = style.span if style.span is not None else ((0.0, 1.0) if z0 > 1.668 else (0.26, 1.0))
-        rt = a0 + (b0 - a0) * t
-
-        def per(q: F64) -> F64:
-            return np.r_[np.repeat(q[:-1], m), q[-1]]
-
-        end = np.minimum(ls * (1 - t), 0.3)
-        mt = per(
-            np.maximum(
-                1 - ss(0, melt[0] + 1e-6, t * ls) if melt[0] else 0 * t,
-                1 - ss(0, melt[1] + 1e-6, ls * (1 - t)) if melt[1] else 0 * t,
-            )
-        )
-        bs.melt.append(mt if style.sink is None else np.maximum(mt, dive(vs, ns, m, style.sink)))
-        bs.start.append(per(np.minimum(t * ls, 0.1) if z0 > 1.668 and a0 < 0.01 else np.full(n, 0.1)))
-        bs.hair.append(np.stack([per(rt), np.full(len(vs), self.rng.random()), per(end)], 1))
-        bs.thin.append(per(1 - ss(0.0012, 0.0075, ws)))
-        dx = np.roll(lat + yy * np.sin(ang), -1, 1) - np.roll(lat + yy * np.sin(ang), 1, 1)
-        dy = np.roll(dn + yy * np.cos(ang), -1, 1) - np.roll(dn + yy * np.cos(ang), 1, 1)
-        ph = np.arctan2(-dy, dx)
-        ph = np.where(np.arange(m)[None] >= nt, np.arctan2(dy, -dx), ph)
-        bs.turn.append(np.r_[np.clip(ph, -1.4, 1.4)[:-1].ravel(), 0.0])
-        bs.light.append(np.full(len(vs), 1.0 if ws.max() < 0.0033 else 0.3 if ws.max() < 0.0044 else 0.0))
-        # skin
-        ring = np.r_[np.repeat(np.arange(nr), m), n - 1]
-        chains, rigid = style.chains, style.rigid
-        hw = np.zeros(n) if chains else np.ones(n)
-        if chains and rigid is not None:
-            hw = ss(rigid[0], rigid[1], r[:, 2])
-            hw = np.maximum.accumulate(hw[::-1])[::-1]
-
-        def put(bn: str, wr: F64) -> None:
-            w_: F64 = wr[ring]
-            q_ = w_ > 1e-4
-            if q_.any():
-                bs.weights.setdefault(bn, []).append((base + np.where(q_)[0], w_[q_]))
-
-        if hw.max() > 1e-4:
-            put("head", np.where(hw > 1e-4, hw, 0.0))
-        hw = np.where(hw > 1e-4, hw, 0.0)
-        if chains:
-            for nm, cw in [(chains, 1.0)] if isinstance(chains, str) else chains:
-                for bn, ix, ww in self.skin(nm, self.chain_u(nm, r)):
-                    full = np.zeros(n)
-                    full[ix] = ww
-                    put(bn, full * cw * (1 - hw))
-        bs.points.append(vs)
-        bs.size += len(vs)
-        made = Lock(
-            bag=bag,
-            index=len(bs.points) - 1,
-            sec=sec,
-            rings=n,
-            line=r,
-            share=t,
-            side=s,
-            normal=ns,
-            width=ws,
-            height=hs,
-            tone=tn,
-            length=ls,
-            span=(a0, b0),
-            style=style,
-        )
-        self.log.append(made)
-        return made
-
-    def strand(
-        self,
-        e: Lock,
-        x0: float,
-        x1: float,
-        a: float,
-        b: float,
-        w: float,
-        spread: float = 0.0,
-        lift0: float = 0.0,
-        lift1: float = 0.0,
-        curl: float = 0.0,
-        seed: int = 0,
-        line: float = 0.55,
-        h: float = 0.55,
-        sec: str = "thin",
-        n: int | None = None,
-        wave: float = 0.0012,
-        sink: float = 0.18,
-        bag: str | None = None,
-    ) -> Lock:
-        """a fine strand lying on lock `e` (an entry of the log) between fractions a..b: x = place across the lock
-        (-1..1); spread and lift are metres reached at its end"""
-        rng = np.random.default_rng(9000 + seed)
-        m = 16
-        q = np.linspace(a, b, m)
-        g = np.linspace(0, 1, m)
-        qc = np.minimum(q, 1)
-        r, sd, nn = (read(qc, e.share, v) for v in (e.line, e.side, e.normal))
-        te = unit(e.line[-1] - e.line[-3])
-        ws = np.interp(qc, e.share, e.width)
-        hh = np.interp(qc, e.share, e.height)
-        x = x0 + (x1 - x0) * g
-        top = np.clip(1 - np.abs(np.clip(x, -1, 1)) ** 2.5, 0, 1) ** 0.62
-        ph = rng.random(2) * 6.28
-        run = ss(0, 0.25, g)
-        p = (
-            r
-            + te * (np.maximum(q - 1, 0) * e.length)[:, None]
-            + sd
-            * (x * ws + spread * g**1.7 + curl * np.clip(g - 0.5, 0, 1) ** 2 + wave * run * np.sin(ph[0] + g * 8))[
-                :, None
-            ]
-            + nn
-            * (
-                top * hh
-                - sink * w
-                + (lift0 + (lift1 - lift0) * g**1.4) * run
-                - 0.0032 * (1 - run)
-                + wave * 0.4 * run * np.sin(ph[1] + g * 6)
-            )[:, None]
-        )
-        t0 = float(np.interp((a + b) / 2, e.share, e.tone))
-        p0, p1 = e.span
-        return self.lock(
-            bag=bag or e.bag,
-            p=p,
-            w=[(0, 0), (0.10, w * 0.7), (0.35, w), (0.72, w * 0.8), (0.90, w * 0.42), (1, 0)],
-            h=h,
-            sec=sec,
-            n=n or int(16 + 30 * (b - a)),
-            style=Style(
-                chains=e.style.chains,
-                rigid=e.style.rigid,
-                tone=min(1.0, t0 + rng.uniform(-0.04, 0.10)),
-                line=line,
-                twist=[(0, 0), (1, rng.normal(0, 0.5))],
-                under=min(e.style.under, 0.45),
-                tw_root=0.30,
-                tw_tip=0.30,
-                span=(p0 + (p1 - p0) * a, p0 + (p1 - p0) * min(b, 1.0)),
-            ),
-        )
-
-    def renorm(self) -> None:
-        """tiny weights were dropped: renormalise every bag"""
-        for bs in self.bags.values():
-            tot = np.zeros(bs.size)
-            for q in bs.weights.values():
-                for i, w in q:
-                    np.add.at(tot, i, w)
-            bs.weights = {b: [(i, w / tot[i]) for i, w in q] for b, q in bs.weights.items()}
-
-    def main(
-        self,
-        name: str,
-        p: Points,
-        hw: Table,
-        swing: Swing,
-        nodes: int = 11,
-        bag: str = "back",
-        group: str = "hair_back",
-        t0z: float = 1.575,
-        rigid: Span = (1.49, 1.590),
-        n: int = 64,
-        sec: str = "wide",
-        h: Profile = 0.34,
-        sw: Span | None = None,
-        cut: float = 1.0,
-        facing: Facing | None = None,
-        tone: Profile = 0.0,
-        twist: Profile = 0.0,
-        k: Profile = 0.0,
-        under: float = 0.6,
-        tw_tip: float = 0.16,
-        offm: Table | None = None,
-        melt: Span | None = None,
-        wob: float = 0.055,
-    ) -> Lock:
-        """a big readable lock that owns a chain; cut: fraction of the path after which its parts go on alone (see
-        part)"""
-        ps = np.asarray(p, float)
-        if sw is not None:
-            ps = swirl(ps, *sw)
-        d = dense(ps)
-        t0 = float(np.argmin(np.abs(d[:, 2] - t0z))) / (len(d) - 1) if d[0, 2] > t0z else 0.0
-        self.chain(name, ps, nodes, swing, group, t0)
-        qs = ps if cut >= 1 else d[np.r_[0 : int(cut * (len(d) - 1)) : 6, int(cut * (len(d) - 1))]]
-
-        def tb(q: Profile) -> Profile:
-            if cut >= 1 or isinstance(q, (int, float)):
-                return q
-            end = float(np.interp(cut, [a for a, _ in q], [b for _, b in q]))
-            return [*((a / cut, b) for a, b in q if a < cut), (1.0, end)]
-
-        hc = (
-            hw
-            if cut >= 1
-            else [*((a / cut, b * (1 - ss1(cut - 0.24, cut, a))) for a, b in hw if a < cut - 0.03), (1.0, 0.0)]
-        )
-        r = self.lock(
-            bag=bag,
-            p=qs,
-            w=hc,
-            h=tb(h),
-            sec=sec,
-            n=int(n * (0.25 + 0.75 * cut)),
-            style=Style(
-                chains=name,
-                rigid=rigid,
-                tone=tb(tone),
-                under=under,
-                facing=facing,
-                twist=tb(twist),
-                k=tb(k),
-                tw_tip=tw_tip,
-                offm=offm,
-                span=None if cut >= 1 else (0.0, cut) if ps[0, 2] > 1.668 else (0.26, 0.26 + 0.74 * cut),
-                melt=melt,
-                wob=wob,
-            ),
-        )
-        self.named[name] = r
-        self.paths[name] = Strand(
-            line=d,
-            length=plen(ps),
-            facing=facing or body_n,
-            rigid=rigid,
-            width=max(q for _, q in hw),
-            tone=tone,
-            bag=bag,
-        )
-        return r
-
-    def at(self, name: str, q: F64) -> tuple[F64, F64, F64, F64]:
-        """points, tangent, side, normal on a main lock at fractions q (extrapolated straight beyond the tip)"""
-        d = self.paths[name]
-        ds = d.line[::4]
-        tt = np.linspace(0, 1, len(ds))
-        if d.axes is None:
-            d.axes = frame(ds, d.facing(ds))
-        tn, sd, nn = (read(np.minimum(q, 1), tt, v) for v in d.axes)
-        c = read(np.minimum(q, 1), tt, ds) + np.maximum(q - 1, 0)[:, None] * d.length * tn
-        return c, tn, sd, nn
-
-    def peel(
-        self,
-        name: str,
-        x0: float,
-        x1: float,
-        d0: float,
-        d1: float,
-        a: float,
-        b: float,
-        w: float,
-        seed: int = 0,
-        bag: str = "back",
-        wave: float = 0.0035,
-        pw: float = 1.6,
-        curl: float = 0.0,
-        h: Profile = 0.45,
-        tone: Profile = 0.0,
-        n: int | None = None,
-        line: float = 1.0,
-        sec: str | None = None,
-        sw: Span | None = None,
-        close: float = 0.0,
-        under: float = 0.6,
-        melt: Span = (0.055, 0.055),
-        wob: float = 0.10,
-    ) -> Lock:
-        """a smaller lock that leaves main lock `name` between fractions a..b: lateral offsets x0->x1, normal offsets
-        d0->d1 (metres); curl bends the end in its own plane; close: how much of the offset is taken back towards the
-        end"""
-        rng = np.random.default_rng(3000 + seed)
-        q = np.linspace(a, b, 14)
-        f = np.linspace(0, 1, 14) ** pw
-        c, _tn, sd, nn = self.at(name, q)
-        ph = rng.random(2) * 6.28
-        g = np.linspace(0, 1, 14)
-        cl = 1 - close * ss(0.45, 1.0, g)
-        p = (
-            c
-            + sd
-            * ((x0 + (x1 - x0) * f) * cl + wave * np.sin(ph[0] + g * 7) * f + curl * np.clip(g - 0.55, 0, 1) ** 2)[
-                :, None
-            ]
-            + nn * ((d0 + (d1 - d0) * f) * cl + wave * 0.8 * np.sin(ph[1] + g * 6) * f)[:, None]
-        )
-        r = self.paths[name].rigid
-        if sw:
-            p = swirl(p, *sw)
-        return self.lock(
-            bag=bag,
-            p=p,
-            w=w,
-            h=h,
-            sec=sec or ("mid" if w > 0.0065 else "thin"),
-            n=n or int(28 + 48 * (b - a)),
-            style=Style(
-                chains=name,
-                rigid=r if r and p[0, 2] > r[0] else None,
-                tone=tone,
-                under=under,
-                line=line,
-                twist=[(0, 0), (1, rng.normal(0, 0.6))],
-                tw_root=0.36,
-                root=0.06,
-                span=(max(a, 0.0), min(b, 1.0)),
-                melt=melt,
-                wob=wob,
-            ),
-        )
-
-    def between(
-        self,
-        a_: str,
-        b_: str,
-        be0: float,
-        be1: float,
-        a: float,
-        b: float,
-        w: float,
-        seed: int = 0,
-        bag: str = "back",
-        lift: float = 0.0,
-        lift1: float | None = None,
-        wave: float = 0.0040,
-        h: float = 0.42,
-        tone: Profile = 0.0,
-        line: float = 1.0,
-        sw: Span | None = None,
-        under: float = 0.6,
-        root: float = 0.06,
-    ) -> Lock:
-        """a lock that runs between two main locks and is skinned to both, so the body stays closed when the hair
-        streams"""
-        rng = np.random.default_rng(5000 + seed)
-        q = np.linspace(a, b, 15)
-        g = np.linspace(0, 1, 15)
-        be = be0 + (be1 - be0) * g**1.3
-        x, _t1, s1, n1 = self.at(a_, q)
-        y, _t2, _s2, n2 = self.at(b_, q)
-        ph = rng.random(2) * 6.28
-        nn = unit(n1 * (1 - be[:, None]) + n2 * be[:, None])
-        l1 = lift if lift1 is None else lift1
-        p = (
-            x * (1 - be[:, None])
-            + y * be[:, None]
-            + nn * (lift + (l1 - lift) * g + wave * np.sin(ph[0] + g * 6) * g)[:, None]
-            + s1 * (wave * np.sin(ph[1] + g * 7) * g)[:, None]
-        )
-        bm = float(be.mean())
-        r = self.paths[a_].rigid
-        if sw:
-            p = swirl(p, *sw)
-        return self.lock(
-            bag=bag,
-            p=p,
-            w=w,
-            h=h,
-            sec="mid" if w > 0.0065 else "thin",
-            n=int(30 + 50 * (b - a)),
-            style=Style(
-                chains=[(a_, 1 - bm), (b_, bm)],
-                rigid=r if r and p[0, 2] > r[0] else None,
-                tone=tone,
-                under=under,
-                line=line,
-                twist=[(0, 0), (1, rng.normal(0, 0.5))],
-                tw_root=0.36,
-                root=root,
-                span=(max(a, 0.0), min(b, 1.0)),
-                melt=(0.055, 0.055),
-                wob=0.10,
-            ),
-        )
-
-    def part(
-        self,
-        name: str,
-        seed: int,
-        n: int = 3,
-        a: Span = (0.20, 0.42),
-        e: Span = (0.77, 1.08),
-        spread: float = 1.3,
-        w: Span = (0.30, 0.58),
-        turn: float = 42,
-        under: float = 0.4,
-    ) -> None:
-        """the lower half of a big lock comes apart into n pointed locks of different width and length; they start
-        inside it, cross each other and end apart"""
-        r = np.random.default_rng(7000 + seed)
-        d = self.paths[name]
-        ws = d.width
-        xs = np.linspace(-0.60, 0.60, n) + r.uniform(-0.12, 0.12, n)
-        lay = r.permutation(n) - (n - 1) / 2
-        tn = (
-            float(d.tone)
-            if isinstance(d.tone, (int, float))
-            else float(np.interp(0.7, [q for q, _ in d.tone], [v for _, v in d.tone]))
-        )
-        ends = np.linspace(*e, n)[r.permutation(n)]
-        for i in range(n):
-            x1 = xs[i] * spread + r.normal(0, 0.16)
-            x1 = -x1 * 0.7 if r.random() < 0.25 else x1
-            a0 = r.uniform(*a)
-            wi = ws * r.uniform(*w)
-            # drawn one after the other, in this order
-            d1 = lay[i] * 0.0065 + r.uniform(-0.003, 0.007)
-            close = float(r.choice([0.90, 0.80, 0.68, 0.35]))
-            deg = r.uniform(-turn, turn)
-            tone = tn + 0.10 * ((n - 1) / 2 - lay[i]) / max(n - 1, 1) * 2 + r.uniform(-0.03, 0.05)
-            _ = self.peel(
-                name=name,
-                x0=xs[i] * ws * 0.7,
-                x1=x1 * ws,
-                d0=-0.003,
-                d1=d1,
-                a=a0,
-                b=float(ends[i]),
-                w=wi,
-                seed=seed * 10 + i,
-                bag=d.bag,
-                wave=0.0045,
-                pw=1.35,
-                h=[(0, 0.20), (0.6, 0.26), (1, 0.45)],
-                tone=min(1.0, max(0.0, tone)),
-                n=int(24 + 44 * (ends[i] - a0)),
-                line=0.8,
-                sw=(0.55, deg),
-                close=close,
-                under=under,
-            )
-
-# main lock | offset across at the root and at the tip (metres) | length as a share of the main lock | half width |
-# how far the tip stands off
-LAYERS: Final[list[tuple[str, float, float, float, float, float]]] = [
-    ("R1", -0.002, -0.013, 0.300, 0.0105, 0.0020),
-    ("L1", 0.002, 0.015, 0.235, 0.0095, 0.0022),
-    ("R2", 0.000, 0.008, 0.255, 0.0090, 0.0020),
-    ("L2", -0.002, -0.010, 0.345, 0.0105, 0.0020),
-    ("R3", -0.002, -0.006, 0.215, 0.0095, 0.0004),
-    ("L3", -0.001, -0.010, 0.285, 0.0090, 0.0016),
-    ("R5", 0.002, 0.008, 0.330, 0.0085, 0.0014),
-    ("L5", -0.002, 0.002, 0.250, 0.0080, 0.0014),
-    ("R2", 0.006, 0.015, 0.400, 0.0070, 0.0020),
-    ("L1", -0.005, -0.012, 0.420, 0.0075, 0.0022),
-    ("R1", 0.003, -0.006, 0.205, 0.0030, 0.012),
-    ("L1", 0.000, 0.005, 0.180, 0.0026, 0.011),
-    ("R1", 0.001, 0.012, 0.270, 0.0034, 0.014),
-    ("L2", 0.004, -0.004, 0.300, 0.0032, 0.013),
-    ("R2", -0.002, 0.004, 0.185, 0.0024, 0.004),
-    ("L1", 0.004, -0.008, 0.330, 0.0030, 0.014),
-]
-
-def layers(b: Build) -> None:
-    """shorter locks on the long hair behind. Like the big ones they spring from the parting, so nobody sees where
-    they begin; they lie on what is below them with their whole width and end in points at different heights that
-    stand a little away from it. So from behind one sees strands, one over the other, and in profile and against the
-    light the outline comes apart into a few of them instead of running down like a helmet. Each rides on the chain of
-    the big lock it lies on, not of the one it was drawn along; from the front they are hidden"""
-    ts = [surface(b, ("back",))]
-    own = b.bags["back"].owners()
-    rides = {
-        e.index: e.style.chains
-        for e in b.log
-        if e.bag == "back" and isinstance(e.style.chains, str) and e.style.chains.startswith("hair_b")
-    }
-    for i, (k, x0, x1, e, w, out) in enumerate(LAYERS):
-        nm = "hair_b" + k
-        ls = b.paths[nm].length
-        a = 0.0110 / ls
-        fine = w < 0.005
-        g = np.linspace(0, 1, 20)
-        cs, _, sd, nn = b.at(nm, a + (e - a) * g)
-        p = cs + sd * (x0 + (x1 - x0) * g**1.5 + 0.0030 * np.sin(1.3 + g * 4.2 + i) * ss(0.12, 0.5, g))[:, None]
-        met = [ts[0].ray_cast((q + k_ * 0.05).tolist(), (-k_).tolist(), 0.09)[2] for q, k_ in zip(p[8:], nn[8:])]
-        on = [c for f in met if f is not None and (c := rides.get(int(own[f])))]
-        nm = max(set(on), key=on.count) if on else nm
-        say("HAIR layer", i, k, "rides on", nm)
-        o = b.lock(
-            bag="back",
-            p=p,
-            w=[
-                (0, w * 0.35),
-                (0.12, w * 0.62),
-                (0.28, w * 0.94),
-                (0.42, w),
-                (0.60, w * 0.90),
-                (0.79, w * 0.55),
-                (0.92, w * 0.19),
-                (1, 0),
-            ],
-            h=[(0, 0.05), (0.2, 0.07), (0.45, 0.13), (1, 0.34)] if not fine else [(0, 0.20), (0.3, 0.30), (0.6, 0.42)],
-            sec="thin" if fine else "leaf",
-            n=30 if fine else 46,
-            style=Style(
-                chains=nm,
-                rigid=b.paths[nm].rigid,
-                k=[(0, 8), (0.4, 5), (1, 2)],
-                tone=[(0, 0.04), (0.3, 0), (1, 0.03)],
-                under=0.4,
-                line=0.5 if fine else 0.75,
-                tw_root=0.16,
-                tw_tip=0.12,
-                melt=(0.0, 0.0),
-                span=(a, min(1.0, e * 1.2)),
-                wob=0.05,
-                bend=0.10,
-            ),
-        )
-        vs = b.points(o)
-        x, y = SEC[o.sec][:2]
-        n, m = o.rows()
-        qs = vs[: n * m].reshape(n, m, 3)
-        tip = vs[n * m] - qs[-1].mean(0)
-        ns = o.normal[:n]
-        fs = np.zeros((n, m))
-        s_ = o.share[:n] * o.length
-        up = np.interp(s_, [0, 0.006, 0.018], [-0.0030, -0.0006, 0.0001]) + out * ss(0.30, 1.12, o.share[:n]) ** 1.3
-        # on the crown its borders go down into what lies below: no step in the outline of the head
-        rim = 0.00035 * np.abs(np.clip(x, -1, 1))[None] ** 5 * ss(0.170, 0.110, s_)[:, None]
-
-        for u in range(n):
-            for v in range(m):
-                h = [q for t in ts if (q := strike(t, qs[u, v] + ns[u] * 0.05, -ns[u], 0.09)) is not None]
-                fs[u, v] = 0.05 - min(h) if h else np.nan
-        fs = np.where(np.isfinite(fs), fs, np.nanmedian(fs))
-        fs = gaussian_filter(fs, (1.4, 0.7), mode=("nearest", "wrap"))
-        qs = qs + ns[:, None] * (fs + up[:, None] - rim + y[None] * o.height[:n, None])[..., None]
-        vs[: n * m] = qs.reshape(-1, 3)
-        vs[n * m] = qs[-1].mean(0) + tip
-        b.named[("Z" if fine else "Y") + str(i)] = o
-        ts.append(surface(b, ("back",), keep={("back", o.index)}))
+def layers(b: Build, crown: dict[str, Sheet]) -> None:
+    """the relief of the bodies behind, on the crown: level() has just taken every broad wave out of the common surface
+    there, so their crests are raised and the furrows between them pressed in now, about a millimetre each way"""
+    even_nape(b, crown)
+    for name, e in crown.items():
+        v = b.points(e.lock)
+        n, m = e.lock.rows()
+        qs = v[: n * m].reshape(n, m, 3)
+        _, _, h = aim(qs)
+        t: F64 = e.lock.share[:n]
+        q = relief(e.ridges, t[:, None], e.lock.sec.x[None])
+        q = np.clip(q - 0.6 * q[:, : e.lock.sec.upper].max(1, keepdims=True) + 0.0003, -0.0012, 0.0016)
+        q = np.minimum(q, 0) if name[-1] == "6" else q  # flower and ribbons lie on this one
+        q = q * ss(6, 22, h) * (0.35 + 0.65 * ss(0.030, 0.075, t * e.lock.length))[:, None]
+        v[: n * m] += dome_n(qs.reshape(-1, 3)) * q.reshape(-1, 1)
+    # from the parting down to the nape, where press() takes over, the order of the panels stays the same now that their
+    # relief is made: no border jumps aside
+    for sd in "LR":
+        for p, q in ("65", "53", "32", "21"):
+            tuck(b, (f"hair_b{sd}{q}",), (f"hair_b{sd}{p}",), 0.0004, -46, 120)
 
 def flyaways(b: Build) -> None:
     """a few single hairs that stand away from the outline of the long hair: none on the crown, no two alike. They
     leave the big locks near the ears and hang on their chains"""
-    for i, (k, x0, x1, d0, d1, a, e, w, cu) in enumerate(
+    # main lock | offset sideways at the root and at the tip | outwards at the root and at the tip (metres) | where it
+    # leaves the main lock and ends | half width | how much its end bends
+    for i, (k, x0, x1, d0, d1, a, e, w, curl) in enumerate(
         [
             ("R6", -0.010, -0.024, 0.001, 0.013, 0.31, 0.56, 0.00080, 0.03),
             ("R3", -0.004, 0.010, 0.002, 0.017, 0.17, 0.50, 0.00072, -0.03),
@@ -1233,29 +192,35 @@ def flyaways(b: Build) -> None:
             ("L1", 0.004, 0.016, 0.001, 0.010, 0.26, 0.52, 0.00060, -0.03),
         ]
     ):
-        _ = b.peel(
-            name="hair_b" + k,
-            x0=x0,
-            x1=x1,
-            d0=d0,
-            d1=d1,
-            a=a,
-            b=e,
-            w=w,
-            seed=8100 + i,
+        name = "hair_b" + k
+        rng = np.random.default_rng(11100 + i)
+        c, _tn, sd, nn = b.at(name, np.linspace(a, e, 14))
+        g = np.linspace(0, 1, 14)
+        f = g**1.5
+        ph = rng.random(2) * 6.28
+        near = 1 - 0.35 * ss(0.45, 1.0, g)  # towards its end it comes back a little
+        aside = (x0 + (x1 - x0) * f) * near + 0.004 * np.sin(ph[0] + g * 7) * f + curl * np.clip(g - 0.55, 0, 1) ** 2
+        off = (d0 + (d1 - d0) * f) * near + 0.004 * 0.8 * np.sin(ph[1] + g * 6) * f
+        p = c + sd * aside[:, None] + nn * off[:, None]
+        rigid = b.paths[name].rigid
+        _ = b.lock(
             bag="fly_f",
+            p=p,
+            w=w,
+            h=1.0,
             sec="hair",
             n=30,
-            h=1.0,
-            wave=0.004,
-            pw=1.5,
-            curl=cu,
-            close=0.35,
-            melt=(0.0, 0.0),
-            line=0.0,
-            wob=0.0,
-            under=0.1,
-            tone=[(0, 0.3), (0.25, 0), (1, 0)],
+            style=Style(
+                chains=name,
+                rigid=rigid if rigid and p[0, 2] > rigid[0] else None,
+                tone=[(0, 0.3), (0.25, 0), (1, 0)],
+                under=0.1,
+                line=0.0,
+                twist=[(0, 0), (1, rng.normal(0, 0.6))],
+                tw_root=0.36,
+                root=0.06,
+                span=(a, e),
+            ),
         )
 
 # ------------------------------------------------------------------ the hairdo
@@ -1266,193 +231,601 @@ FAN: Final[Swing] = Swing(stiff=0.05, damp=0.045, grav=0.5, wind=1.3, radius=0.0
 SIDE: Final[Swing] = Swing(stiff=0.075, damp=0.06, grav=0.7, wind=0.95, radius=0.013)
 FRI: Final[Swing] = Swing(stiff=0.50, damp=0.14, grav=0.15, wind=0.40, radius=0.008)
 FRA: Final[Swing] = Swing(stiff=0.30, damp=0.10, grav=0.3, wind=0.6, radius=0.010)
-# lower parts of the big locks on her left, metres: x from the sheet's back/front view, y from its side view
-B1: Final[list[Point]] = [
-    (0.019, 0.146, 1.50),
-    (0.023, 0.161, 1.43),
-    (0.032, 0.188, 1.35),
-    (0.049, 0.222, 1.27),
-    (0.076, 0.262, 1.19),
-    (0.107, 0.302, 1.10),
-    (0.131, 0.335, 1.02),
-    (0.138, 0.345, 0.968),
-    (0.128, 0.335, 0.936),
-    (0.106, 0.306, 0.924),
-    (0.082, 0.276, 0.936),
-]
-B2: Final[list[Point]] = [
-    (0.056, 0.134, 1.50),
-    (0.063, 0.151, 1.42),
-    (0.079, 0.178, 1.33),
-    (0.102, 0.212, 1.23),
-    (0.133, 0.250, 1.14),
-    (0.160, 0.285, 1.05),
-    (0.173, 0.315, 0.97),
-    (0.168, 0.324, 0.915),
-    (0.148, 0.304, 0.877),
-    (0.116, 0.270, 0.865),
-    (0.082, 0.238, 0.881),
-]
-B3: Final[list[Point]] = [
-    (0.083, 0.112, 1.50),
-    (0.092, 0.132, 1.42),
-    (0.106, 0.158, 1.33),
-    (0.125, 0.190, 1.23),
-    (0.150, 0.225, 1.13),
-    (0.172, 0.252, 1.04),
-    (0.184, 0.266, 0.96),
-    (0.178, 0.262, 0.898),
-    (0.156, 0.236, 0.852),
-    (0.124, 0.200, 0.832),
-    (0.094, 0.170, 0.846),
-]
-B4: Final[list[Point]] = [
-    (0.086, 0.088, 1.56),
-    (0.095, 0.098, 1.50),
-    (0.106, 0.118, 1.42),
-    (0.121, 0.145, 1.33),
-    (0.143, 0.180, 1.22),
-    (0.170, 0.220, 1.11),
-    (0.192, 0.262, 1.01),
-    (0.198, 0.296, 0.93),
-    (0.192, 0.308, 0.87),
-    (0.176, 0.292, 0.812),
-    (0.150, 0.262, 0.782),
-    (0.118, 0.230, 0.788),
-]
-B5: Final[list[Point]] = [
-    (0.103, 0.074, 1.50),
-    (0.113, 0.098, 1.42),
-    (0.130, 0.130, 1.33),
-    (0.154, 0.172, 1.22),
-    (0.183, 0.222, 1.11),
-    (0.206, 0.272, 1.01),
-    (0.218, 0.314, 0.92),
-    (0.215, 0.334, 0.85),
-    (0.200, 0.322, 0.785),
-    (0.172, 0.290, 0.748),
-    (0.138, 0.254, 0.753),
-]
-F3: Final[list[Point]] = [
-    (0.106, 0.062, 1.50),
-    (0.118, 0.086, 1.43),
-    (0.140, 0.114, 1.35),
-    (0.178, 0.140, 1.265),
-    (0.230, 0.162, 1.175),
-    (0.284, 0.180, 1.09),
-    (0.334, 0.196, 1.02),
-    (0.371, 0.210, 0.95),
-    (0.387, 0.215, 0.88),
-    (0.379, 0.204, 0.815),
-    (0.352, 0.176, 0.770),
-    (0.314, 0.138, 0.756),
-    (0.280, 0.110, 0.772),
-]
+# ---- the long hair behind, drawn as bodies. A place is (x, z, d): metres outwards from the middle of her back, height,
+# and how far it lies over (+) or under (-) the common back of the hair, so who passes over whom can be read from the
+# tables. The two sides are drawn separately, they are no mirror copies
+# height | farthest point behind the axis | half width of that form | exponent (2 = ellipse, near 1 = roof)
+OVAL: Final[F64] = np.array(
+    [
+        (1.60, 0.136, 0.108, 2.0),
+        (1.50, 0.148, 0.118, 2.0),
+        (1.40, 0.174, 0.155, 2.0),
+        (1.30, 0.214, 0.210, 1.8),
+        (1.20, 0.268, 0.360, 1.4),
+        (1.10, 0.322, 0.560, 1.25),
+        (1.00, 0.352, 0.650, 1.25),
+        (0.90, 0.366, 0.720, 1.25),
+        (0.80, 0.362, 0.700, 1.25),
+        (0.70, 0.355, 0.690, 1.25),
+    ]
+)
+# upper ends of the big locks on her left, metres: x from the sheet's back/front view, y from its side view
+B1: Final[list[Point]] = [(0.019, 0.146, 1.50), (0.023, 0.161, 1.43), (0.032, 0.188, 1.35)]
+B2: Final[list[Point]] = [(0.056, 0.134, 1.50), (0.063, 0.151, 1.42), (0.079, 0.178, 1.33)]
+B3: Final[list[Point]] = [(0.083, 0.112, 1.50), (0.092, 0.132, 1.42), (0.106, 0.158, 1.33)]
+B4: Final[list[Point]] = [(0.086, 0.088, 1.56), (0.095, 0.098, 1.50), (0.106, 0.118, 1.42), (0.121, 0.145, 1.33)]
+B5: Final[list[Point]] = [(0.103, 0.074, 1.50), (0.113, 0.098, 1.42), (0.130, 0.130, 1.33)]
+F3: Final[list[Point]] = [(0.106, 0.062, 1.50), (0.118, 0.086, 1.43), (0.140, 0.114, 1.35), (0.178, 0.140, 1.265)]
 F2: Final[list[Point]] = [
     (0.090, 0.068, 1.56),
     (0.100, 0.074, 1.50),
     (0.114, 0.094, 1.44),
     (0.150, 0.124, 1.365),
     (0.195, 0.143, 1.285),
-    (0.240, 0.154, 1.21),
-    (0.290, 0.164, 1.15),
-    (0.340, 0.174, 1.105),
-    (0.386, 0.186, 1.06),
-    (0.420, 0.196, 1.01),
-    (0.429, 0.196, 0.965),
-    (0.414, 0.182, 0.938),
-    (0.388, 0.160, 0.942),
 ]
-M1: Final[list[Point]] = [
-    (0.048, 0.125, 1.53),
-    (0.050, 0.140, 1.42),
-    (0.060, 0.162, 1.32),
-    (0.078, 0.190, 1.21),
-    (0.098, 0.222, 1.10),
-    (0.114, 0.250, 1.00),
-    (0.120, 0.268, 0.92),
-    (0.112, 0.264, 0.862),
-    (0.092, 0.246, 0.834),
-    (0.070, 0.228, 0.842),
-]
-M2: Final[list[Point]] = [
-    (0.078, 0.098, 1.53),
-    (0.090, 0.120, 1.42),
-    (0.104, 0.142, 1.32),
-    (0.124, 0.166, 1.21),
-    (0.148, 0.190, 1.10),
-    (0.166, 0.210, 1.00),
-    (0.178, 0.224, 0.92),
-    (0.178, 0.226, 0.855),
-    (0.162, 0.208, 0.812),
-    (0.138, 0.184, 0.812),
-]
-M3: Final[list[Point]] = [
-    (0.094, 0.068, 1.53),
-    (0.104, 0.098, 1.42),
-    (0.124, 0.126, 1.32),
-    (0.154, 0.146, 1.21),
-    (0.186, 0.162, 1.10),
-    (0.214, 0.178, 1.00),
-    (0.236, 0.192, 0.92),
-    (0.246, 0.200, 0.85),
-    (0.240, 0.194, 0.797),
-    (0.220, 0.178, 0.776),
-]
-I1: Final[list[Point]] = [
-    (0.046, 0.086, 1.50),
-    (0.054, 0.106, 1.40),
-    (0.070, 0.130, 1.30),
-    (0.094, 0.146, 1.20),
-    (0.120, 0.152, 1.10),
-    (0.146, 0.162, 1.02),
-    (0.160, 0.172, 0.955),
-    (0.152, 0.170, 0.915),
-]
-I2: Final[list[Point]] = [
-    (0.080, 0.052, 1.50),
-    (0.096, 0.088, 1.41),
-    (0.120, 0.118, 1.32),
-    (0.144, 0.134, 1.22),
-    (0.166, 0.142, 1.12),
-    (0.188, 0.152, 1.02),
-    (0.208, 0.166, 0.93),
-    (0.224, 0.180, 0.86),
-    (0.227, 0.184, 0.805),
-    (0.214, 0.178, 0.780),
-]
-F5: Final[list[Point]] = [
-    (0.110, 0.096, 1.43),
-    (0.142, 0.126, 1.34),
-    (0.192, 0.152, 1.23),
-    (0.252, 0.176, 1.125),
-    (0.314, 0.198, 1.04),
-    (0.370, 0.216, 0.970),
-    (0.411, 0.228, 0.905),
-    (0.427, 0.228, 0.848),
-    (0.417, 0.214, 0.803),
-    (0.392, 0.188, 0.784),
-    (0.362, 0.162, 0.795),
-]
-S1: Final[list[Point]] = [
-    (0.050, 0.152, 1.45),
-    (0.062, 0.190, 1.35),
-    (0.078, 0.236, 1.25),
-    (0.092, 0.272, 1.16),
-    (0.100, 0.296, 1.08),
-    (0.098, 0.300, 1.03),
-    (0.088, 0.290, 1.005),
-]
-S2: Final[list[Point]] = [
-    (0.066, 0.158, 1.42),
-    (0.090, 0.205, 1.31),
-    (0.118, 0.262, 1.215),
-    (0.146, 0.318, 1.13),
-    (0.166, 0.358, 1.045),
-    (0.172, 0.376, 0.970),
-    (0.164, 0.368, 0.917),
-    (0.146, 0.345, 0.900),
-    (0.130, 0.326, 0.912),
+M1: Final[list[Point]] = [(0.048, 0.125, 1.53), (0.050, 0.140, 1.42), (0.060, 0.162, 1.32)]
+M2: Final[list[Point]] = [(0.078, 0.098, 1.53), (0.090, 0.120, 1.42), (0.104, 0.142, 1.32)]
+M3: Final[list[Point]] = [(0.094, 0.068, 1.53), (0.104, 0.098, 1.42), (0.124, 0.126, 1.32)]
+I1: Final[list[Point]] = [(0.046, 0.086, 1.50), (0.054, 0.106, 1.40), (0.070, 0.130, 1.30)]
+I2: Final[list[Point]] = [(0.080, 0.052, 1.50), (0.096, 0.088, 1.41), (0.120, 0.118, 1.32)]
+
+@final
+class Curl(NamedTuple):
+    """A C-curl: the hair hangs straight down, then bends to the direction `a` (degrees: 0 = along the back of the hair
+    to its middle, below 0 rising from it, 90 = forwards into it, 180 = outwards; it turns on the way from the first to
+    the second) with the radius `r` (it closes or opens) until its direction has turned by `turn` degrees"""
+
+    a: Span
+    r: Span
+    turn: float
+
+@final
+class Tip(NamedTuple):
+    """an end of a body"""
+
+    share: float  # of the width
+    at: Point  # where it hangs straight down
+    curl: Curl
+    long: bool = False  # drawn out, see LONG
+
+@final
+class Group(NamedTuple):
+    """ends that stay together a little longer"""
+
+    share: float
+    z: float  # height where it forks
+    ends: tuple[Tip | Group, ...]
+    lead: int  # the end that its line follows
+
+@final
+class Crest(NamedTuple):
+    """the ridge of a body that leads to one of its ends"""
+
+    x: tuple[float, float, float, float]  # its place across (-1 = border to the middle, 1 = outer one) at the heights
+    low: float  # how high it stands below the shoulders
+    high: float  # and on the head, as a share of that
+    lean: float  # which side falls off steeply (1 = the outer one)
+
+# the heights of Crest.x
+CREST: Final[tuple[float, float, float, float]] = (1.67, 1.55, 1.42, 1.30)
+
+@final
+@dataclass(frozen=True, slots=True)
+class Body:
+    low: list[Point]  # its middle line below the shoulders
+    w: Table  # half width by height, from above
+    z: float  # where it comes apart
+    lead: int  # the end that its chain runs in
+    ends: tuple[Tip | Group, ...]  # from the middle of the back outwards
+    crests: tuple[Crest, ...]  # one for each of them
+    fy: float = 1.0  # depth
+
+TRESS: Final[dict[str, Body]] = {
+    "L1": Body(
+        low=[(0.052, 1.27, 0.002), (0.079, 1.19, 0.002)],
+        w=[(1.27, 0.035), (1.18, 0.041), (1.0, 0.032)],
+        z=1.19,
+        lead=1,
+        ends=(
+            Tip(0.18, (0.100, 1.050, 0.008), Curl((-10, 10), (0.044, 0.028), 142)),
+            Group(
+                share=0.82,
+                z=1.070,
+                ends=(
+                    Tip(0.58, (0.138, 0.950, 0.008), Curl((6, 34), (0.082, 0.052), 112), long=True),
+                    Tip(0.42, (0.186, 0.890, -0.010), Curl((10, 40), (0.110, 0.090), 42), long=True),
+                ),
+                lead=0,
+            ),
+        ),
+        crests=(
+            Crest((-0.35, -0.50, -0.80, -0.74), 0.6, 0.2, 0.4),
+            Crest((0.10, 0.30, -0.06, 0.12), 1.0, 1.0, -0.5),
+        ),
+    ),
+    "L2": Body(
+        low=[(0.103, 1.25, 0.003), (0.129, 1.17, 0.005)],
+        w=[(1.27, 0.036), (1.14, 0.044), (1.0, 0.034)],
+        z=1.15,
+        lead=1,
+        ends=(
+            Tip(0.30, (0.153, 0.865, 0.014), Curl((2, 28), (0.074, 0.046), 106), long=True),
+            Group(
+                share=0.70,
+                z=1.000,
+                ends=(
+                    Tip(0.62, (0.200, 0.805, 0.002), Curl((15, 45), (0.080, 0.054), 108)),
+                    Tip(0.38, (0.228, 0.870, -0.016), Curl((10, 45), (0.100, 0.078), 54), long=True),
+                ),
+                lead=0,
+            ),
+        ),
+        crests=(
+            Crest((-0.52, -0.40, -0.72, -0.60), 0.9, 0.3, 0.5),
+            Crest((0.35, 0.10, 0.36, 0.18), 1.0, 1.0, -0.4),
+        ),
+    ),
+    "L3": Body(
+        low=[(0.120, 1.25, 0.005), (0.134, 1.17, 0.012)],
+        w=[(1.27, 0.026), (1.12, 0.030), (1.0, 0.022)],
+        z=1.09,
+        lead=0,
+        ends=(
+            Tip(0.66, (0.166, 0.905, 0.022), Curl((-4, 18), (0.096, 0.070), 64), long=True),
+            Tip(0.34, (0.197, 0.945, 0.012), Curl((0, 30), (0.110, 0.085), 44), long=True),
+        ),
+        crests=(
+            Crest((-0.10, 0.10, -0.40, -0.15), 1.0, 0.8, 0.6),
+            Crest((0.70, 0.78, 0.50, 0.66), 0.7, 0.1, 0.3),
+        ),
+    ),
+    "L5": Body(
+        low=[(0.160, 1.22, -0.004), (0.190, 1.13, -0.008)],
+        w=[(1.27, 0.030), (1.12, 0.042), (1.0, 0.034)],
+        z=1.13,
+        lead=0,
+        ends=(
+            Group(
+                share=0.74,
+                z=1.000,
+                ends=(
+                    Tip(0.44, (0.224, 0.905, 0.008), Curl((0, 30), (0.104, 0.080), 52), long=True),
+                    Tip(0.56, (0.246, 0.850, -0.006), Curl((105, 125), (0.084, 0.058), 112)),
+                ),
+                lead=1,
+            ),
+            Tip(0.26, (0.250, 0.920, -0.014), Curl((10, 45), (0.100, 0.080), 48), long=True),
+        ),
+        crests=(
+            Crest((-0.20, 0.10, -0.40, -0.12), 0.9, 0.9, 0.5),
+            Crest((0.70, 0.80, 0.52, 0.74), 0.8, 0.2, -0.4),
+        ),
+    ),
+    "L6": Body(
+        low=[(0.228, 1.175, 0.0), (0.281, 1.09, 0.0)],
+        w=[(1.27, 0.023), (1.15, 0.038), (1.05, 0.045), (1.0, 0.040)],
+        z=1.165,
+        lead=1,
+        ends=(
+            Tip(0.26, (0.250, 0.880, -0.012), Curl((10, 40), (0.090, 0.066), 62), long=True),
+            Group(
+                share=0.74,
+                z=1.075,
+                ends=(
+                    Group(
+                        share=0.72,
+                        z=0.985,
+                        ends=(
+                            Tip(0.58, (0.364, 0.828, -0.002), Curl((22, 50), (0.080, 0.054), 112)),
+                            Tip(0.42, (0.388, 0.905, 0.010), Curl((-8, 10), (0.060, 0.040), 96)),
+                        ),
+                        lead=0,
+                    ),
+                    Tip(0.28, (0.374, 1.000, 0.004), Curl((0, 25), (0.050, 0.036), 112)),
+                ),
+                lead=0,
+            ),
+        ),
+        crests=(
+            Crest((-0.76, -0.72, -0.74, -0.72), 0.8, 0.1, 0.4),
+            Crest((-0.24, 0.05, -0.20, 0.10), 1.0, 0.9, 0.5),
+        ),
+    ),
+    "L4": Body(
+        low=[(0.150, 1.22, -0.022), (0.176, 1.11, -0.026)],
+        w=[(1.56, 0.008), (1.48, 0.018), (1.30, 0.026), (1.12, 0.036), (1.0, 0.032)],
+        z=1.00,
+        lead=1,
+        ends=(
+            Tip(0.42, (0.180, 0.830, -0.018), Curl((20, 60), (0.100, 0.080), 58)),
+            Tip(0.58, (0.222, 0.790, -0.016), Curl((35, 80), (0.074, 0.054), 96)),
+        ),
+        crests=(
+            Crest((-0.45, -0.45, -0.30, -0.55), 0.9, 1.0, 0.3),
+            Crest((0.50, 0.50, 0.60, 0.40), 1.0, 1.0, -0.4),
+        ),
+        fy=0.96,
+    ),
+    "L7": Body(
+        low=[(0.246, 1.205, -0.008), (0.312, 1.130, -0.002)],
+        w=[(1.56, 0.005), (1.48, 0.011), (1.30, 0.014), (1.15, 0.023), (1.06, 0.027), (1.0, 0.024)],
+        z=1.10,
+        lead=0,
+        ends=(
+            Tip(0.62, (0.414, 0.915, -0.004), Curl((-4, 20), (0.064, 0.044), 106), long=True),
+            Tip(0.38, (0.438, 0.975, 0.006), Curl((0, 15), (0.074, 0.042), 114)),
+        ),
+        crests=(
+            Crest((-0.45, -0.45, -0.30, -0.45), 1.0, 1.0, 0.4),
+            Crest((0.50, 0.50, 0.60, 0.55), 0.8, 1.0, -0.3),
+        ),
+    ),
+    "R1": Body(
+        low=[(0.057, 1.27, 0.001), (0.090, 1.19, -0.002)],
+        w=[(1.27, 0.034), (1.16, 0.044), (1.0, 0.034)],
+        z=1.17,
+        lead=1,
+        ends=(
+            Tip(0.22, (0.114, 0.885, 0.004), Curl((0, 25), (0.064, 0.042), 100), long=True),
+            Group(
+                share=0.78,
+                z=1.040,
+                ends=(
+                    Tip(0.56, (0.167, 0.825, -0.004), Curl((10, 40), (0.084, 0.058), 104)),
+                    Tip(0.44, (0.198, 0.930, -0.010), Curl((15, 45), (0.100, 0.080), 50), long=True),
+                ),
+                lead=0,
+            ),
+        ),
+        crests=(
+            Crest((-0.52, -0.70, -0.40, -0.68), 0.8, 0.3, -0.5),
+            Crest((0.20, -0.08, 0.36, 0.05), 1.0, 1.0, 0.5),
+        ),
+    ),
+    "R2": Body(
+        low=[(0.083, 1.25, 0.004), (0.095, 1.17, 0.009)],
+        w=[(1.27, 0.028), (1.12, 0.036), (1.0, 0.026)],
+        z=1.11,
+        lead=0,
+        ends=(
+            Tip(0.64, (0.123, 0.985, 0.018), Curl((6, 34), (0.078, 0.050), 112), long=True),
+            Tip(0.36, (0.158, 0.935, 0.012), Curl((-2, 25), (0.100, 0.076), 56), long=True),
+        ),
+        crests=(
+            Crest((-0.05, -0.36, 0.05, -0.28), 1.0, 0.9, -0.5),
+            Crest((0.74, 0.60, 0.80, 0.66), 0.8, 0.2, 0.4),
+        ),
+    ),
+    "R3": Body(
+        low=[(0.128, 1.24, 0.003), (0.156, 1.15, 0.002)],
+        w=[(1.27, 0.036), (1.14, 0.047), (1.0, 0.036)],
+        z=1.14,
+        lead=1,
+        ends=(
+            Tip(0.20, (0.170, 0.880, 0.008), Curl((0, 25), (0.080, 0.056), 74), long=True),
+            Group(
+                share=0.80,
+                z=1.030,
+                ends=(
+                    Tip(0.44, (0.202, 0.835, 0.002), Curl((15, 45), (0.078, 0.054), 100)),
+                    Group(
+                        share=0.56,
+                        z=0.955,
+                        ends=(
+                            Tip(0.58, (0.232, 0.890, -0.006), Curl((10, 40), (0.094, 0.070), 66), long=True),
+                            Tip(0.42, (0.254, 0.835, -0.010), Curl((100, 120), (0.066, 0.048), 98)),
+                        ),
+                        lead=0,
+                    ),
+                ),
+                lead=0,
+            ),
+        ),
+        crests=(
+            Crest((-0.66, -0.46, -0.76, -0.68), 0.7, 0.2, 0.4),
+            Crest((0.0, 0.30, -0.12, 0.16), 1.0, 1.0, 0.5),
+        ),
+    ),
+    "R5": Body(
+        low=[(0.150, 1.24, 0.000), (0.170, 1.15, 0.002)],
+        w=[(1.27, 0.026), (1.12, 0.036), (1.0, 0.026)],
+        z=1.075,
+        lead=1,
+        ends=(
+            Tip(0.40, (0.193, 0.915, 0.014), Curl((0, 25), (0.110, 0.084), 50), long=True),
+            Tip(0.60, (0.228, 0.865, 0.000), Curl((105, 125), (0.080, 0.056), 112)),
+        ),
+        crests=(
+            Crest((-0.30, -0.46, -0.10, -0.50), 0.9, 0.9, 0.4),
+            Crest((0.50, 0.38, 0.60, 0.34), 1.0, 0.3, -0.5),
+        ),
+    ),
+    "R6": Body(
+        low=[(0.226, 1.18, 0.0), (0.272, 1.10, 0.0)],
+        w=[(1.27, 0.027), (1.14, 0.040), (1.05, 0.046), (1.0, 0.042)],
+        z=1.115,
+        lead=1,
+        ends=(
+            Tip(0.26, (0.254, 0.900, -0.012), Curl((10, 40), (0.092, 0.068), 58), long=True),
+            Group(
+                share=0.74,
+                z=0.985,
+                ends=(
+                    Tip(0.46, (0.368, 0.812, 0.0), Curl((18, 45), (0.084, 0.056), 112)),
+                    Tip(0.32, (0.382, 0.905, 0.010), Curl((-10, 10), (0.052, 0.036), 88)),
+                    Tip(0.22, (0.404, 0.848, -0.006), Curl((5, 30), (0.068, 0.048), 98)),
+                ),
+                lead=0,
+            ),
+        ),
+        crests=(
+            Crest((-0.60, -0.45, -0.72, -0.66), 0.9, 0.3, 0.4),
+            Crest((0.15, 0.35, 0.0, 0.10), 1.0, 1.0, 0.4),
+        ),
+    ),
+    "R4": Body(
+        low=[(0.146, 1.22, -0.022), (0.172, 1.11, -0.026)],
+        w=[(1.56, 0.008), (1.48, 0.018), (1.30, 0.026), (1.12, 0.036), (1.0, 0.032)],
+        z=1.03,
+        lead=0,
+        ends=(
+            Tip(0.60, (0.184, 0.800, -0.018), Curl((10, 50), (0.092, 0.070), 72)),
+            Tip(0.40, (0.230, 0.865, -0.022), Curl((10, 40), (0.096, 0.074), 56), long=True),
+        ),
+        crests=(
+            Crest((-0.40, -0.40, -0.55, -0.30), 1.0, 1.0, -0.4),
+            Crest((0.55, 0.55, 0.42, 0.62), 0.8, 1.0, 0.3),
+        ),
+        fy=0.96,
+    ),
+    "R7": Body(
+        low=[(0.242, 1.205, -0.008), (0.304, 1.135, -0.002)],
+        w=[(1.56, 0.005), (1.48, 0.011), (1.30, 0.014), (1.15, 0.023), (1.06, 0.028), (1.0, 0.024)],
+        z=1.075,
+        lead=0,
+        ends=(
+            Tip(0.44, (0.412, 0.970, 0.000), Curl((-4, 20), (0.060, 0.038), 122)),
+            Tip(0.56, (0.440, 0.900, 0.006), Curl((0, 20), (0.086, 0.052), 118)),
+        ),
+        crests=(
+            Crest((-0.50, -0.50, -0.65, -0.55), 0.8, 1.0, -0.3),
+            Crest((0.45, 0.45, 0.35, 0.45), 1.0, 1.0, 0.4),
+        ),
+    ),
+    "mL1": Body(
+        low=[(0.080, 1.21, -0.018), (0.104, 1.10, -0.020)],
+        w=[(1.62, 0.012), (1.52, 0.022), (1.32, 0.026), (1.1, 0.032), (1.0, 0.028)],
+        z=1.04,
+        lead=1,
+        ends=(
+            Tip(0.42, (0.130, 0.900, -0.018), Curl((0, 40), (0.110, 0.090), 34), long=True),
+            Tip(0.58, (0.160, 0.845, -0.018), Curl((0, 40), (0.110, 0.090), 40), long=True),
+        ),
+        crests=(
+            Crest((-0.45, -0.45, -0.40, -0.50), 0.9, 1, 0.3),
+            Crest((0.50, 0.50, 0.45, 0.45), 1.0, 1, -0.3),
+        ),
+    ),
+    "mL2": Body(
+        low=[(0.126, 1.21, -0.034), (0.156, 1.10, -0.040)],
+        w=[(1.62, 0.012), (1.52, 0.022), (1.32, 0.026), (1.1, 0.036), (1.0, 0.032)],
+        z=0.99,
+        lead=1,
+        ends=(
+            Tip(0.42, (0.176, 0.880, -0.036), Curl((0, 60), (0.110, 0.090), 36)),
+            Tip(0.58, (0.210, 0.850, -0.034), Curl((10, 45), (0.100, 0.080), 48), long=True),
+        ),
+        crests=(
+            Crest((-0.50, -0.45, -0.45, -0.55), 0.9, 1, 0.3),
+            Crest((0.45, 0.50, 0.40, 0.40), 1.0, 1, -0.4),
+        ),
+        fy=0.88,
+    ),
+    "mL3": Body(
+        low=[(0.164, 1.21, -0.030), (0.214, 1.10, -0.030)],
+        w=[(1.62, 0.012), (1.52, 0.020), (1.32, 0.024), (1.1, 0.040), (1.0, 0.038)],
+        z=1.06,
+        lead=1,
+        ends=(
+            Tip(0.34, (0.226, 0.915, -0.032), Curl((20, 60), (0.100, 0.080), 50), long=True),
+            Group(
+                share=0.66,
+                z=0.960,
+                ends=(
+                    Tip(0.55, (0.244, 0.850, -0.028), Curl((20, 50), (0.092, 0.070), 62), long=True),
+                    Tip(0.45, (0.262, 0.815, -0.020), Curl((10, 40), (0.080, 0.058), 84)),
+                ),
+                lead=0,
+            ),
+        ),
+        crests=(
+            Crest((-0.55, -0.55, -0.50, -0.62), 0.8, 1, 0.3),
+            Crest((0.35, 0.35, 0.30, 0.35), 1.0, 1, 0.3),
+        ),
+        fy=0.9,
+    ),
+    "mR1": Body(
+        low=[(0.078, 1.21, -0.018), (0.100, 1.10, -0.020)],
+        w=[(1.62, 0.012), (1.52, 0.022), (1.32, 0.026), (1.1, 0.032), (1.0, 0.028)],
+        z=1.02,
+        lead=0,
+        ends=(
+            Tip(0.60, (0.140, 0.875, -0.018), Curl((0, 40), (0.110, 0.090), 38), long=True),
+            Tip(0.40, (0.166, 0.900, -0.020), Curl((10, 60), (0.110, 0.090), 34), long=True),
+        ),
+        crests=(
+            Crest((-0.40, -0.40, -0.35, -0.40), 1.0, 1, -0.3),
+            Crest((0.55, 0.55, 0.50, 0.55), 0.8, 1, 0.3),
+        ),
+    ),
+    "mR2": Body(
+        low=[(0.124, 1.21, -0.034), (0.150, 1.10, -0.040)],
+        w=[(1.62, 0.012), (1.52, 0.022), (1.32, 0.026), (1.1, 0.036), (1.0, 0.032)],
+        z=1.01,
+        lead=0,
+        ends=(
+            Tip(0.55, (0.186, 0.835, -0.032), Curl((0, 50), (0.110, 0.090), 44)),
+            Tip(0.45, (0.214, 0.900, -0.034), Curl((10, 45), (0.100, 0.080), 48), long=True),
+        ),
+        crests=(
+            Crest((-0.45, -0.50, -0.40, -0.50), 1.0, 1, 0.4),
+            Crest((0.50, 0.45, 0.50, 0.45), 0.9, 1, -0.3),
+        ),
+        fy=0.88,
+    ),
+    "mR3": Body(
+        low=[(0.162, 1.21, -0.030), (0.210, 1.10, -0.030)],
+        w=[(1.62, 0.012), (1.52, 0.020), (1.32, 0.024), (1.1, 0.040), (1.0, 0.038)],
+        z=1.03,
+        lead=0,
+        ends=(
+            Group(
+                share=0.70,
+                z=0.955,
+                ends=(
+                    Tip(0.42, (0.230, 0.885, -0.030), Curl((20, 60), (0.100, 0.080), 52), long=True),
+                    Tip(0.58, (0.246, 0.850, -0.028), Curl((20, 50), (0.092, 0.070), 62), long=True),
+                ),
+                lead=1,
+            ),
+            Tip(0.30, (0.276, 0.806, 0.004), Curl((14, 22), (0.078, 0.056), 86)),
+        ),
+        crests=(
+            Crest((-0.30, -0.30, -0.25, -0.35), 1.0, 1, 0.3),
+            Crest((0.70, 0.70, 0.65, 0.74), 0.8, 1, 0.3),
+        ),
+        fy=0.9,
+    ),
+    "iL1": Body(
+        low=[(0.094, 1.20, 0.0), (0.120, 1.10, 0.0)],
+        w=[(1.60, 0.018), (1.50, 0.021), (1.38, 0.025), (1.1, 0.033), (0.95, 0.030)],
+        z=1.03,
+        lead=1,
+        ends=(
+            Tip(0.45, (0.130, 0.945, 0.0), Curl((0, 40), (0.090, 0.070), 48)),
+            Tip(0.55, (0.166, 0.900, 0.0), Curl((20, 60), (0.080, 0.060), 66)),
+        ),
+        crests=(
+            Crest((-0.45, -0.45, -0.40, -0.50), 0.9, 1, 0.3),
+            Crest((0.50, 0.50, 0.45, 0.45), 1.0, 1, -0.3),
+        ),
+        fy=0.55,
+    ),
+    "iL2": Body(
+        low=[(0.118, 1.255, 0.041), (0.134, 1.20, 0.022), (0.172, 1.09, 0.004)],
+        w=[(1.60, 0.018), (1.50, 0.021), (1.38, 0.025), (1.1, 0.036), (0.95, 0.032)],
+        z=1.00,
+        lead=1,
+        ends=(
+            Tip(0.40, (0.196, 0.900, 0.0), Curl((90, 110), (0.090, 0.070), 60)),
+            Tip(0.60, (0.230, 0.850, 0.0), Curl((100, 125), (0.084, 0.062), 96)),
+        ),
+        crests=(
+            Crest((-0.50, -0.45, -0.45, -0.55), 0.9, 1, 0.3),
+            Crest((0.45, 0.50, 0.40, 0.40), 1.0, 1, -0.4),
+        ),
+        fy=0.58,
+    ),
+    "iR1": Body(
+        low=[(0.094, 1.20, 0.0), (0.120, 1.10, 0.0)],
+        w=[(1.60, 0.022), (1.50, 0.028), (1.38, 0.032), (1.1, 0.033), (0.95, 0.030)],
+        z=1.01,
+        lead=0,
+        ends=(
+            Tip(0.58, (0.134, 0.915, 0.024), Curl((0, 40), (0.084, 0.064), 62)),
+            Tip(0.42, (0.170, 0.940, 0.0), Curl((20, 60), (0.090, 0.070), 46)),
+        ),
+        crests=(
+            Crest((-0.40, -0.40, -0.35, -0.40), 1.0, 1, -0.3),
+            Crest((0.55, 0.55, 0.50, 0.55), 0.8, 1, 0.3),
+        ),
+        fy=0.55,
+    ),
+    "iR2": Body(
+        low=[(0.118, 1.255, 0.041), (0.134, 1.20, 0.022), (0.170, 1.09, 0.004)],
+        w=[(1.60, 0.022), (1.50, 0.028), (1.38, 0.032), (1.1, 0.036), (0.95, 0.032)],
+        z=1.02,
+        lead=0,
+        ends=(
+            Tip(0.56, (0.202, 0.840, 0.0), Curl((95, 115), (0.088, 0.066), 88)),
+            Tip(0.44, (0.236, 0.890, 0.0), Curl((100, 125), (0.086, 0.064), 78)),
+        ),
+        crests=(
+            Crest((-0.45, -0.50, -0.40, -0.50), 1.0, 1, 0.4),
+            Crest((0.50, 0.45, 0.50, 0.45), 0.9, 1, -0.3),
+        ),
+        fy=0.58,
+    ),
+}
+
+@final
+@dataclass(frozen=True, slots=True)
+class Loose:
+    """a free strand"""
+
+    chain: str  # of the body that it hangs on
+    way: list[Point]
+    at: Point  # where it hangs straight down
+    curl: Curl
+    w: float  # half width
+
+FREE: Final[list[Loose]] = [
+    Loose(
+        chain="hair_bL7",
+        way=[(0.150, 1.33, -0.006), (0.205, 1.235, 0.004), (0.275, 1.155, 0.016), (0.360, 1.085, 0.022)],
+        at=(0.458, 0.950, 0.018),
+        curl=Curl((5, 35), (0.084, 0.046), 130),
+        w=0.0056,
+    ),
+    Loose(
+        chain="hair_bL3",
+        way=[(0.104, 1.36, -0.008), (0.112, 1.26, 0.012), (0.122, 1.12, 0.026)],
+        at=(0.128, 1.010, 0.032),
+        curl=Curl((0, 25), (0.058, 0.038), 100),
+        w=0.0046,
+    ),
+    Loose(
+        chain="hair_bL2",
+        way=[(0.040, 1.38, -0.008), (0.068, 1.27, 0.012), (0.122, 1.14, 0.028), (0.180, 1.03, 0.034)],
+        at=(0.212, 0.950, 0.036),
+        curl=Curl((-24, -6), (0.090, 0.070), 50),
+        w=0.0040,
+    ),
+    Loose(
+        chain="hair_bL2",
+        way=[(0.060, 1.37, -0.006), (0.078, 1.29, 0.014), (0.104, 1.18, 0.042)],
+        at=(0.148, 0.915, 0.050),
+        curl=Curl((-10, 15), (0.066, 0.046), 84),
+        w=0.0048,
+    ),
+    Loose(
+        chain="hair_bR7",
+        way=[(0.150, 1.33, -0.006), (0.212, 1.225, 0.004), (0.290, 1.150, 0.018), (0.392, 1.090, 0.024)],
+        at=(0.466, 0.985, 0.020),
+        curl=Curl((0, 25), (0.074, 0.038), 134),
+        w=0.0052,
+    ),
+    Loose(
+        chain="hair_bR2",
+        way=[(0.024, 1.37, -0.008), (0.050, 1.26, 0.012), (0.112, 1.11, 0.030)],
+        at=(0.164, 0.965, 0.032),
+        curl=Curl((-10, 10), (0.090, 0.058), 82),
+        w=0.0046,
+    ),
+    Loose(
+        chain="hair_bR1",
+        way=[(0.022, 1.36, -0.008), (0.036, 1.25, 0.002), (0.066, 1.13, 0.010)],
+        at=(0.082, 1.010, 0.010),
+        curl=Curl((-5, 15), (0.030, 0.020), 124),
+        w=0.0034,
+    ),
+    Loose(
+        chain="hair_bR2",
+        way=[(0.070, 1.36, -0.006), (0.088, 1.27, 0.016), (0.110, 1.17, 0.040)],
+        at=(0.128, 1.045, 0.050),
+        curl=Curl((-12, 10), (0.044, 0.028), 118),
+        w=0.0044,
+    ),
 ]
 # ---- the ball: the one round form that all hair of the head lies on, like the solid shape a sculptor starts from. Its
 # outline in any view is one curve without a corner (radius 75 to 180 mm nearly everywhere).
@@ -1507,16 +880,6 @@ BR: Final[Round] = _ball()
 def reach(h: F64, a: F64) -> F64:
     """how far the ball reaches from C0 at height angle h and azimuth a (degrees)"""
     return BR.ev(np.clip(h, -20, 90), a)
-
-def aim(ps: F64) -> tuple[F64, F64, F64]:
-    """distance from C0, azimuth and height angle in degrees"""
-    d = np.asarray(ps, float) - C0
-    h = np.hypot(d[..., 0], d[..., 1])
-    return (
-        np.sqrt(h * h + d[..., 2] ** 2) + 1e-9,
-        np.degrees(np.arctan2(d[..., 0], -d[..., 1])),
-        np.degrees(np.arctan2(d[..., 2], h)),
-    )
 
 # the panels are drawn on a form so much further in, their own thickness and lift bring their outside to the ball
 UNDER: Final[float] = 0.0040
@@ -1644,7 +1007,7 @@ def wrap(
     path was drawn over the dome); edge(t,x): extra lift in metres, x -1..1 across; deep: how much further in the
     underside lies on the crown, where locks are thin"""
     v = b.points(e)
-    x, y, _, nt = SEC[e.sec]
+    x, y, _, nt = e.sec
     n, m = e.rows()
     rs, s, ws, hs, t = e.line[:n], e.side[:n], e.width[:n], e.height[:n], e.share[:n]
     f = ss(z0, z1, rs[:, 2])
@@ -2166,8 +1529,8 @@ def settle(b: Build) -> None:
     onto(b, "R1c", out, 1.600, 1.640, dip(1, 0.0016))
     onto(b, "L1a", out, 1.612, 1.655, dip(-1, 0.0016))
     for sd in "LR":
-        for k, h in enumerate((-0.0024, -0.0031, -0.0038)):
-            onto(b, f"H{sd}{k}", [(0, -0.0062), (0.005, h - 0.0010), (0.011, h), (1, h)], 1.640, 1.662)
+        for k, h in enumerate((-0.0019, -0.0025, -0.0031)):
+            onto(b, f"H{sd}{k}", [(0, -0.0045), (0.005, h - 0.0005), (0.011, h), (1, h)], 1.640, 1.662)
     fringe_up(
         b=b,
         names=("FR", "FL", "A1", "A2", "B1", "C2", "C1", "B2", "S", "R2", "L2"),
@@ -2175,88 +1538,257 @@ def settle(b: Build) -> None:
     )
     fringe_up(b, ("R1a",), [(0, 0), (10, 1.0), (20, 2.4), (35, 3.4), (48, 3.9), (75, 3.0)], 0.0)
 
-def swell(b: Build) -> None:
-    """from the front quarter (45 to 65 degrees) the outline would fall in between temple and brow, with a corner
-    above it: with this it runs over the locks beside the two windows of the forehead. They are shifted along y only,
-    the line of sight of the front view, so that in the front view nothing moves. SWELL and BROW give the broad form,
-    EVEN_R and EVEN_L the rest: it makes the curvature along the outline even from every front quarter"""
+# the calm form of the front hair: tenths of a millimetre over the ball on the plane of height angles seen from the top
+# (rows from the face, -137.5 degrees, to the back, columns from her right, -125 degrees, to her left, step 12.5)
+FORM: Final[list[list[int]]] = [
+    [341, 261, 176, 85, -7, -92, -161, -211, -240, -254, -257, -253, -239, -208, -158, -94, -24, 44, 104, 152, 191],
+    [300, 224, 143, 56, -34, -114, -177, -220, -242, -248, -247, -247, -240, -215, -168, -106, -35, 31, 86, 129, 163],
+    [253, 183, 107, 23, -65, -138, -191, -226, -239, -233, -226, -234, -238, -220, -178, -118, -48, 18, 67, 101, 126],
+    [199, 133, 61, -25, -104, -158, -195, -200, -187, -156, -137, -157, -187, -196, -183, -134, -68, 1, 42, 63, 78],
+    [141, 80, 8, -76, -135, -149, -132, -130, -124, -87, -60, -87, -123, -129, -128, -133, -101, -28, 3, 11, 16],
+    [87, 36, -28, -97, -117, -91, -74, -76, -77, -47, -19, -45, -76, -76, -75, -89, -103, -64, -49, -51, -53],
+    [33, -6, -49, -68, -49, -32, -27, -34, -40, -22, -2, -21, -39, -35, -35, -50, -67, -82, -101, -110, -120],
+    [-28, -66, -86, -41, -13, 0, 6, -1, -12, -10, -2, -9, -12, -4, -7, -32, -60, -88, -149, -167, -184],
+    [-58, -115, -114, -58, -22, 1, 10, 11, 2, -5, -3, -6, 1, 7, -6, -35, -75, -116, -182, -223, -246],
+    [-59, -119, -114, -74, -35, -7, 3, 6, 6, -3, -3, -4, 5, 1, -15, -44, -90, -143, -206, -271, -299],
+    [-68, -114, -94, -65, -34, -9, -1, 0, 0, 2, -2, 1, 2, -2, -19, -49, -96, -152, -219, -304, -339],
+    [-53, -87, -55, -35, -18, -4, 1, 1, 0, 0, 1, 0, -1, -1, -20, -55, -102, -156, -226, -322, -363],
+    [1, -36, -8, 5, 9, 10, 5, 0, -1, -1, 1, 0, 0, -2, -21, -57, -103, -157, -230, -329, -375],
+    [110, 57, 59, 67, 55, 41, 23, 6, -1, -1, 0, -1, 1, -2, -19, -53, -98, -152, -235, -327, -376],
+    [292, 209, 161, 155, 125, 93, 60, 29, 6, -1, -1, 0, 3, 5, -9, -40, -85, -144, -244, -318, -369],
+    [515, 395, 287, 253, 211, 161, 112, 65, 31, 14, 9, 10, 16, 19, 9, -21, -68, -143, -250, -303, -355],
+    [670, 537, 408, 325, 279, 219, 157, 102, 62, 39, 30, 29, 33, 34, 24, -6, -59, -153, -234, -288, -341],
+]
 
-    def even(rows: list[list[int]], a: F64, h: F64) -> F64:
-        at = [(a - 8) / 8 + 2, (h + 24) / 8 + 2]
-        return map_coordinates(np.pad(np.array(rows) * 0.1, 2), at, order=3, prefilter=False)
+def _smooth() -> Round:
+    g = np.arange(-137.5, 126, 12.5)
+    return RectBivariateSpline(g[: len(FORM)], g[1 : 1 + len(FORM[0])], np.array(FORM) * 0.1)
 
-    for v in b.bags["fringe"].points:
-        r, a, h = aim(v)
-        e = even(EVEN_R, -a, h) + even(EVEN_L, a, h)
-        a = np.abs(a)
-        v[:, 1] -= (
-            0.001
-            * (
-                e
-                + along(h, SWELL) * ss(24.0, 35.0, a) * ss(56.0, 45.0, a)
-                + along(h, BROW) * ss(4.0, 14.0, a) * ss(50.0, 38.0, a)
-            )
-            * ss(0.062, 0.074, r)
-        )
+SMOOTH: Final[Round] = _smooth()
 
-# tenths of a millimetre by azimuth (rows: 8, 16 .. 80 degrees from the middle of the face, R = her right side) and
-# height angle (-24, -16 .. 72): values of a cubic B-spline
-EVEN_R: Final[list[list[int]]] = [
-    [0, 1, 10, 1, 1, 3, -5, 3, -12, -1, 7, 2, -4],
-    [0, 1, 9, 8, -2, -6, -6, 2, -15, 10, -15, -20, -8],
-    [0, 1, 3, 4, -5, -13, -5, -8, 6, 30, -15, -4, -7],
-    [0, 0, 0, 3, 3, -20, 2, -7, 5, 15, -11, 5, -1],
-    [0, 0, -2, -5, 24, 7, 15, 16, 10, 28, 11, 14, 3],
-    [0, 0, -3, -20, 2, 7, -8, 2, 17, 37, 20, 23, 3],
-    [0, -1, -8, -20, 20, 27, -7, -6, 7, 9, 6, 15, -1],
-    [0, -1, -5, -7, 17, 17, -18, -12, -5, -16, -5, -1, -2],
-    [0, 0, -1, 1, 4, -5, -20, -13, -16, -20, -10, -12, -1],
-    [0, 0, 1, 1, -1, -7, -11, -9, -12, -12, -10, -9, 0],
+def over_form(ps: F64) -> F64:
+    """millimetres over that form, measured from the middle of the head"""
+    r, turns, h = aim(ps)
+    t, a = 90 - h, np.radians(turns)
+    f = SMOOTH.ev(np.clip(-t * np.cos(a), -137, 62), np.clip(t * np.sin(a), -124, 124))
+    return (r - reach(h, np.degrees(a))) * 1000 - f
+
+# the borders of the two windows bend towards the forehead, or one looks through under the fringe in profile
+ROLL: Final[Table] = [(0, 0.5), (0.42, 0.6), (0.72, 3.8), (1, 2.5)]
+# the front borders of the framing locks bend towards the temple, or they cover the eyes in profile
+EYE: Final[Table] = [(0, 0.6), (0.50, 0.7), (0.77, 6.2), (0.88, 5.0), (1, 0)]
+
+@final
+class Along(NamedTuple):
+    """a ridge that runs straight from the root to the tip"""
+
+    root: float  # its place across, -1..1
+    tip: float
+    h: float  # millimetres
+    reach: float
+
+@final
+@dataclass(frozen=True, slots=True)
+class Combed:
+    """how a lock of the front lies, in millimetres and by the share of its length"""
+
+    name: str
+    level: Profile  # height of its middle over the form
+    # how much its border towards her left and the other one lie lower
+    left: Profile
+    right: Profile
+    thick: float
+    # between these heights (degrees over the middle of the head) it goes over into the rows as they are drawn
+    fade: Span | None = None
+    ridges: tuple[Along, ...] = ()
+
+# the locks of the front from the lowest to the uppermost; a name alone: all locks of this bag as they lie
+COMB: Final[list[Combed | str]] = [
+    Combed("FR", [(0, 1.0), (0.3, -1.2), (0.6, -2.6)], 0.2, 0.2, 0.4),
+    Combed("FL", [(0, 1.0), (0.3, -1.2), (0.6, -2.6)], 0.2, 0.2, 0.4),
+    Combed("A2", [(0, -0.9), (0.42, -0.9), (0.72, -4.0), (1, -4.6)], ROLL, 0.5, 0.7),
+    Combed("C1", [(0, -0.4), (0.60, -0.5), (0.85, -3.0), (1, -3.4)], 0.5, 0.5, 0.7),
+    Combed("B1", [(0, -0.2), (0.42, -0.4), (0.72, -3.4), (1, -4.0)], 0.5, 0.5, 0.7),
+    Combed("C2", 0.2, 0.7, 0.7, 0.8, ridges=(Along(-0.30, 0.10, 0.7, 0.9), Along(0.50, 0.25, 0.4, 0.6))),
+    Combed("R1b", [(0, -3.0), (0.3, -6.5), (1, -8.0)], 0.4, 0.4, 0.7, fade=(-6, -26)),
+    Combed("L1b", [(0, -3.0), (0.3, -6.5), (1, -8.0)], 0.4, 0.4, 0.7, fade=(-6, -26)),
+    Combed(
+        "L2", [(0, -0.4), (0.50, -0.7), (0.85, -4.4), (1, -6.5)], 0.6, ROLL, 0.8, ridges=(Along(0.25, -0.20, 0.7, 0.9),)
+    ),
+    Combed(
+        "R2", [(0, -0.4), (0.50, -0.7), (0.82, -4.4), (1, -7.0)], ROLL, 0.6, 0.8, ridges=(Along(-0.25, 0.20, 0.7, 0.9),)
+    ),
+    Combed("A1", [(0, 0.4), (0.42, 0.2), (0.72, -2.8), (1, -3.4)], 0.5, ROLL, 0.7),
+    Combed("B2", 0.9, 0.5, 0.5, 0.7),
+    Combed("R1d", -0.9, 0.4, 0.4, 0.7, fade=(6, -14)),
+    Combed("W11", -0.5, 0.4, 0.4, 0.7, fade=(12, -8)),
+    Combed("W6", -0.9, 0.4, 0.4, 0.7, fade=(34, 12)),
+    "back",
+    Combed("W8", -0.1, 0.4, 0.4, 0.7, fade=(34, 12)),
+    Combed("W0", 0.1, 0.4, 0.4, 0.7, fade=(34, 16)),
+    Combed("W9", 0.3, 0.4, 0.4, 0.7, fade=(16, -6)),
+    Combed("L1d", -0.3, 0.5, 0.5, 0.7, fade=(12, -8)),
+    Combed("L1c", 0.3, 0.6, 0.6, 0.8, fade=(12, -8)),
+    Combed("R1a", 0.4, EYE, 0.6, 0.8, fade=(-10, -28)),
+    Combed("R1c", 1.0, 0.6, 0.6, 2.4, fade=(-6, -26)),
+    Combed("L1a", 0.9, 0.6, EYE, 2.0, fade=(-6, -26)),
+    Combed("T1", 1.2, 0.2, 0.2, 0.4),
+    Combed("RT", 0.3, 0.2, 0.2, 0.5, fade=(20, -10)),
+    Combed("S", 1.2, 0.3, 0.3, 0.6),
+    Combed("L1e", 1.0, 0.3, 0.3, 0.8, fade=(30, 14)),
 ]
-EVEN_L: Final[list[list[int]]] = [
-    [0, 0, 5, 2, -15, 2, -2, -2, 14, -3, -10, 3, 0],
-    [0, 0, 1, -4, -14, -5, 2, 8, -6, 1, -2, -9, -3],
-    [0, 0, -1, -5, -6, 4, 12, -4, -14, 2, -8, -4, -1],
-    [0, 0, 2, 1, -4, 9, 20, -11, 5, 32, -6, -4, 0],
-    [0, 1, 9, 22, -2, -3, -15, -9, 32, 35, 1, -5, 0],
-    [0, 1, 10, 31, 16, 13, -15, -11, 24, 22, 6, -1, 0],
-    [0, 1, 0, -14, -15, 33, 24, 11, 11, 8, 3, 1, 0],
-    [0, 0, -3, -15, -15, 35, 35, 21, 9, 2, 1, 0, 0],
-    [0, 0, -2, -6, -1, 20, 26, 19, 8, 2, -1, -1, 0],
-    [0, 0, -1, -1, 3, 8, 12, 10, 5, 1, -1, -1, 0],
+# millimetres under that by the way from the root: from the middle of the whorl, from the other side of the parting,
+# from the parting itself
+WHORL: Final[list[tuple[float, float]]] = [(0, -4.6), (0.006, -3.2), (0.014, -1.5), (0.024, -0.5), (0.036, 0)]
+CROSS: Final[list[tuple[float, float]]] = [
+    (0, -12.0),
+    (0.005, -7.5),
+    (0.010, -3.2),
+    (0.017, -1.2),
+    (0.025, -0.4),
+    (0.038, 0),
 ]
-# millimetres by the height angle over the middle of the head
-SWELL: Final[list[tuple[int, float]]] = [
-    (-14, 0),
-    (-8, 0.8),
-    (0, 2.8),
-    (6, 4.4),
-    (12, 5.4),
-    (18, 5.4),
-    (24, 4.6),
-    (30, 3.2),
-    (36, 1.6),
-    (42, 0.5),
-    (48, 0),
-]
-# and between the windows and the front panels the turn from the crown into the fringe is spread over a longer way
-BROW: Final[list[tuple[int, float]]] = [
-    (26, 0),
-    (32, -0.5),
-    (36, -1.2),
-    (40, -1.8),
-    (44, -1.9),
-    (48, -1.4),
-    (53, -0.6),
-    (60, 0),
-]
+LINE: Final[list[tuple[float, float]]] = [(0, -5.0), (0.004, -2.9), (0.010, -1.3), (0.020, -0.35), (0.032, 0)]
+WHIRL: Final[tuple[str, ...]] = ("FR", "FL", "A1", "A2", "B1", "B2", "C1", "C2", "R1a", "R2", "L2", "S")
+
+@final
+class Ground:
+    """what already lies on the head while the front is combed"""
+
+    def __init__(self) -> None:
+        self.points: list[F64] = []
+        self.faces: Faces = []
+        self.size: int = 0
+
+    def add(self, ps: F64, faces: Faces) -> None:
+        self.faces += [tuple(i + self.size for i in f) for f in faces]
+        self.points.append(ps)
+        self.size += len(ps)
+
+    def tree(self) -> BVHTree:
+        return BVHTree.FromPolygons(np.concatenate(self.points).tolist(), self.faces)
+
+def comb(b: Build) -> None:
+    """the front hair, combed: every lock lies as a thin sheet on one calm form, each at its own height over it, so
+    that no lock cuts through another and no border stands off. Seen from the front nothing moves: where a sheet looks
+    to the front, its points are shifted along the line of sight only; elsewhere along the outward direction"""
+    combed = [b.named[q.name] for q in COMB if isinstance(q, Combed)]
+    own = {(e.bag, e.index) for e in combed}
+    skip = {e.index for k, e in b.named.items() if k[0] == "H" or k in ("W10", "W12", "W13")}
+    ground = Ground()
+    faces: dict[tuple[str, int], Faces] = {}
+    for k in ("back", "tight", "fringe", "braid"):
+        bs = b.bags[k]
+        off = np.cumsum([0, *(len(v) for v in bs.points)])
+        for f, i in zip(bs.faces, bs.owners().tolist()):
+            faces.setdefault((k, i), []).append(tuple(int(q - off[i]) for q in f))
+    for k, bs in b.bags.items():
+        for i, v in enumerate(bs.points):
+            if k in ("tight", "fringe", "braid") and (k, i) not in own and not (k == "fringe" and i in skip):
+                ground.add(v, faces[k, i])
+    lifted: dict[str, float] = {}
+    for q in COMB:
+        if isinstance(q, Combed):
+            e = b.named[q.name]
+            lifted[q.name] = comb_lock(b, q, e, ground.tree())
+            ground.add(b.points(e), faces[e.bag, e.index])
+        else:
+            for i, v in enumerate(b.bags[q].points):
+                ground.add(v, faces[q, i])
+    say("HAIR combed, still lifted at the last look (mm):", {k: v for k, v in lifted.items() if v > 0.3})
+
+def comb_lock(b: Build, c: Combed, e: Lock, ground: BVHTree) -> float:
+    """-> millimetres by which it had to be lifted at last to lie over the ground"""
+    single = c.name in ("L1e", "RT", "S")
+    vs = b.points(e)
+    nt = e.sec.upper
+    n, m = e.rows()
+    x = np.clip(e.sec.x, -1, 1)
+    t: F64 = e.share[:n]
+    down = t * e.length
+    ps = vs[: n * m].reshape(n, m, 3).copy()
+    end = ps[-1].mean(0)
+    ns = hull_n(ps)
+    w = ss(0.28, 0.55, -ns[..., 1])[..., None]
+    d = unit(ns * (1 - w) + np.array([0, -1.0, 0]) * w)
+    # how it comes out from under the others at its root, and from which place on it is lifted over them
+    root, free = (
+        (LINE, 0.004)
+        if c.name[0] == "W"
+        else (0.0, -0.03)
+        if e.line[0, 2] < 1.68
+        else (WHORL, 0.022)
+        if c.name in WHIRL
+        else (CROSS, 0.022)
+    )
+    hs = (tab(c.level)(t) + tab(root)(down))[:, None]
+    rolled = np.zeros((n, nt))
+    slim = np.clip(e.width[:n] / 0.004, 0, 1)  # a tip is slim from the side too
+    for side, lower in ((-1, c.left), (1, c.right)):
+        q = tab(lower)(t)
+        rolled = np.maximum(rolled, ss(2.0, 4.5, q)[:, None] * (side * x[:nt] > 0.45)[None])
+        power = 3.0 if isinstance(lower, (int, float)) else 2.0
+        hs = hs - (q * slim * ss(0.0, 0.03, down))[:, None] * np.maximum(side * x, 0)[None] ** power
+    ridges = [Ridge([(0, q.root), (1, q.tip)], q.h, (q.reach, q.reach)) for q in c.ridges]
+    hs = hs + relief(ridges, t[:, None], x[None]) * (ss(0.02, 0.06, down) * ss(1.0, 0.75, t))[:, None]
+
+    def place(hs: F64) -> F64:
+        """the points moved along d until they stand at the height hs over the form"""
+        qs = ps.copy()
+        for _ in range(6):
+            q = over_form(qs)
+            g = (over_form(qs + d * 2e-4) - q) / 0.2
+            qs += d * np.clip((hs - q) / np.maximum(g, 0.3), -4, 4)[..., None] * 0.001
+        return qs
+
+    g, up = np.zeros((n, nt)), np.zeros(n)
+    for _ in range(4):  # it lies over all that is below it, lifted as one piece
+        qs = place(hs)
+        u = unit(qs - C0)
+        g = np.full((n, nt), np.nan)
+        for i in range(n):
+            for j in range(nt):
+                if (q := strike(ground, C0 + u[i, j] * 0.20, -u[i, j], 0.20)) is not None:
+                    g[i, j] = (np.linalg.norm(qs[i, j] - C0) - 0.20 + q) * 1000  # over what lies below
+        lift = np.where(np.isfinite(g), np.maximum(0.25 - g, 0), 0) * ss(free, free + 0.018, down)[:, None]
+        # a border that is rolled in on purpose does not lift the sheet
+        up = (np.minimum(lift, 1.5) * (1 - rolled)).max(1)
+        up = gaussian_filter1d(maximum_filter1d(up, 9, mode="nearest"), 4.0, mode="nearest")
+        met = np.where(np.isfinite(g[:, nt // 2]))[0]
+        if single and len(met):  # a single hair follows the sheets up and down
+            clear: F64 = g[met, nt // 2]
+            up = np.clip(np.interp(np.arange(n), met, 0.35 - clear), -3, 3)
+            up = gaussian_filter1d(up, 2.0, mode="nearest")
+        hs = hs + up[:, None]
+    # the borders go down to what lies below, softly
+    for j, side in ((0, -1), (nt - 1, 1)):
+        q = np.where(np.isfinite(g[:, j]), g[:, j] + up - 0.25, 0)
+        q = np.clip(np.where(q < 5.0, q, 0), 0, 3.0)
+        q = gaussian_filter1d(q, 3.5, mode="nearest")
+        hs = hs - q[:, None] * np.maximum(side * x, 0)[None] ** 2
+    low = np.arange(m) >= nt
+    thick = np.full(n, c.thick) if single else c.thick * slim
+    hs = hs - thick[:, None] * ((1 - np.abs(x) ** 3) ** 0.6 * low)[None]
+    f = (np.ones((n, m)) if c.fade is None else ss(c.fade[1], c.fade[0], aim(ps)[2]))[..., None]
+    qs = ps * (1 - f) + place(hs) * f
+    if single:
+        # a single hair on its way from the sheet into the air never dips into the sheet
+        o = qs.mean(1)
+        u = unit(o - C0)
+        hits = [strike(ground, p + v * 0.03, -v, 0.033) for p, v in zip(o, u)]
+        q = np.array([0.0 if h is None else max(0.0, 0.0304 - h) for h in hits])
+        q = gaussian_filter1d(maximum_filter1d(q, 5, mode="nearest"), 1.5, mode="nearest")
+        qs = qs + d * (q / np.maximum((u * d.mean(1)).sum(1), 0.4))[:, None, None]
+    vs[: n * m] = qs.reshape(-1, 3)
+    vs[n * m] += vs[n * m - m : n * m].mean(0) - end
+    return round(float(up.max()), 1)
 
 def onto(b: Build, name: str, lift: Table, z0: float, z1: float, edge: Edge | None = None) -> None:
     """the upper part of a lock of the front lies on the ball with its whole width: fully above z1, not at all below
     z0. lift: metres over the ball by the way from its root (table); edge(t,x): extra lift, x -1..1 across"""
     e = b.named[name]
     v = b.points(e)
-    x, y, _, nt = SEC[e.sec]
+    x, y, _, nt = e.sec
     n, m = e.rows()
     q = v[: n * m].reshape(n, m, 3)
     f = ss(z0, z1, q[:, m // 4, 2])[:, None, None]
@@ -2276,11 +1808,6 @@ def valley(x: F64, y: F64) -> F64:
     """how far the hair sinks beside the parting (metres, outwards positive): a soft furrow that runs out behind the
     crown"""
     return -0.0030 * np.exp(-np.sqrt(x * x + 0.002**2) / 0.0070) * ss(0.066, 0.040, y)
-
-def bed(a: F64, h: F64) -> F64:
-    """how far the hair sinks under the front petals of the flower (metres; azimuth and height angle in degrees): they
-    lie on it and do not go through it"""
-    return -0.0095 * np.exp(-(((a - 96.0) / np.where(a < 96, 15.0, 10.0)) ** 2) - ((h - 34.0) / 9.0) ** 2)
 
 def level(b: Build, step: float = 1.25, m: int = 80) -> None:
     """the outside of the hair is brought to the ball: looked at from all sides, every broad hollow and every bump of
@@ -2354,41 +1881,25 @@ def level(b: Build, step: float = 1.25, m: int = 80) -> None:
                 v = -(90 - e) * np.cos(np.radians(az)) / step + m
                 p += (p - C0) / r[:, None] * map_coordinates(d, [u, v], order=1, mode="nearest")[:, None]
 
-def sew(
-    b: Build,
-    name: str,
-    side: int,
-    z0: float,
-    z1: float,
-    gap: float = 0.0008,
-    most: float = 0.0045,
-    on: tuple[str, ...] = (),
-) -> None:
+def sew(b: Build, name: str, side: int, z0: float, z1: float, gap: float, most: float) -> None:
     """a border of a panel bends down until it touches the hair below, so that nobody looks through between the two
     (side: -1 its border towards her left, 1 the one towards her right; between the heights z0 and z1; gap: what stays
-    free; most: how far it may bend). on: only these locks count, and where they stand higher than the border it is
-    raised to them"""
+    free; most: how far it may bend)"""
     e = b.named[name]
     v = b.points(e)
-    x = SEC[e.sec].x
+    x = e.sec.x
     n, m = e.rows()
     q = v[: n * m].reshape(n, m, 3)
-    t = surface(
-        b=b,
-        bags=("fringe", "tight"),
-        skip={e.index},
-        only=e.bag,
-        keep={(b.named[o].bag, b.named[o].index) for o in on} if on else None,
-    )
-    up = 0.02 if on else -0.0002
+    t = surface(b, ("fringe", "tight"), skip={e.index}, only=e.bag)
     w = ss(0.05, 1.0, side * np.clip(x, -1, 1))
     k = int(np.argmax(side * x))
     g = np.zeros(n)
+    start = -0.0002
     for i in range(n):
         p: F64 = q[i, k]
         u = unit(p - C0)
-        h = strike(t, p + u * up, -u, 0.02 + up)
-        g[i] = 0.0 if h is None else min(max(h - up - gap, -most) if on else max(h - gap, 0), most)
+        h = strike(t, p + u * start, -u, 0.02 + start)
+        g[i] = 0.0 if h is None else min(max(h - gap, 0), most)
     f = ss(z0, z0 + 0.012, q[:, k, 2]) * ss(z1, z1 - 0.012, q[:, k, 2])
     g = soft(g * f, np.array([1, 2, 3, 4, 3, 2, 1]) / 16)
     v[: n * m] -= (unit(q - C0) * (g[:, None] * w[None])[..., None]).reshape(-1, 3)
@@ -2420,8 +1931,7 @@ def hug(b: Build, names: tuple[str, ...], lift: float, z0: float, z1: float, pas
         v = b.points(e)
         n, m = e.rows()
         c = v[: n * m].reshape(n, m, 3).mean(1)
-        g = ss(1.640, 1.670, c[:, 2])[:, None]
-        o = unit(c - C0) if k != "S" else unit(np.array([[0, -1.0, 0]]) * (1 - g) + unit(c - C0) * g)
+        o = unit(c - C0)
         d = np.zeros(n)
         for i in range(n):
             h = strike(t, c[i] + o[i] * 0.05, -o[i], 0.09)
@@ -2481,7 +1991,7 @@ def build(ctx: Ctx) -> None:
     b = Build(ctx)
     mat = hairlook.material("HAIR")
     _ = hairlook.ink(INK)
-    back(b)
+    crown = back(b)
     front(b)
     fringe_strands(b)
     swept(b)
@@ -2493,7 +2003,6 @@ def build(ctx: Ctx) -> None:
     puff(b)
     settle(b)
     level(b)
-    swell(b)
     onto(b, "W0", [(0, -0.0115), (0.012, -0.0040), (0.022, -0.0010), (0.036, -0.0002), (1, 0.0001)], 1.625, 1.650)
     atop(b, "W0", 0.0010, 1.592, 1.700)
     for sd in "LR":
@@ -2501,27 +2010,16 @@ def build(ctx: Ctx) -> None:
         for p, q in ("65", "53", "32", "21"):
             tuck(b, (f"hair_b{sd}{q}",), (f"hair_b{sd}{p}",), 0.0003, 18)
     tuck(b, ("tT0",), ("hair_bL6",), 0.0002, 32)
-    sew(b, "W11", -1, 1.590, 1.660, -0.0004, 0.003, ("R1d",))
-    tuck(b, ("R1d",), ("W11",), 0.0004, 8, 50)
-    tuck(b, ("R2",), ("R1a",), 0.0004, 30)
-    under = ("R2", "L2", "R1a", "A1", "A2", "B1", "B2", "C1", "C2", "FR", "FL")
-    tuck(b, [*(k for k in b.named if k[0] == "H"), *under], ("R1c", "L1a", "L1c", "R1d", "L1d"))
-    tuck(b, ("B1",), ("B2", "C2"), 0.0006, 25)
-    tuck(b, ("C1", "A2"), ("C2",), 0.0006, 25)
-    # thin strands lie on what is below them, the borders of the front panels touch it: first the rear ones, then the
-    # front ones
-    hug(b, ("S",), 0.0002, 1.590, 1.600)
+    comb(b)
+    tuck(b, [k for k in b.named if k[0] == "H"], ("R1c", "L1a", "L1c", "R1a", "R2", "L2"))
+    # thin strands lie on what is below them
     hug(b, ("W12",), -0.0004, 1.575, 1.590, ("W11", "W13"))
     hug(b, ("W13",), -0.0001, 1.575, 1.590, ("W11", "W12"))
     hug(b, ("W3", "W4"), -0.0002, 1.530, 1.545)
-    sew(b, "R1c", 1, 1.572, 1.690, 0.0002)
-    sew(b, "L1a", -1, 1.572, 1.690, 0.0002)
-    sew(b, "L1c", -1, 1.652, 1.686, most=0.0014)
-    for k, x, z in (("R1d", -1, 1.655), ("L1d", 1, 1.655), ("L1c", 1, 1.655), ("R1c", -1, 1.604), ("L1a", 1, 1.604)):
-        sew(b, k, x, z, 1.730, 0.0004, 0.0025)
     # before the flower: no dark gap between the crown and the strand that runs under the petals
     sew(b, "hair_bL6", 1, 1.652, 1.704, 0.0005, 0.0045)
-    layers(b)
+    layers(b, crown)
+    rims(b, hairskin.one(b))
     shell(b)
     hairroots(b)
     parting(b)
@@ -2530,24 +2028,8 @@ def build(ctx: Ctx) -> None:
     fine = hairlook.material("HAIR_F", rim=0.45, fine=True)
     for k, bs in b.bags.items():
         bs.flush(ctx, "hair_" + k, fine if k == "fly_f" else mat, INKED.get(k, 0.0))
-
-def hwt(
-    length: float, r: float, w: float, low: float = 1.0, k: tuple[float, float, float, float] = (0.84, 0.58, 0.31, 0.11)
-) -> Table:
-    """half width table of a crown-to-hip lock: r at the parting, full width w from 9 cm on, `low` scales the lower
-    half; keeps its body until the curl"""
-    return [
-        (0, r),
-        (0.03 / length, r + (w - r) * 0.45),
-        (0.09 / length, w * 0.97),
-        (0.15 / length, w),
-        (0.42, w * (1 + low) / 2),
-        (0.55, w * low * k[0]),
-        (0.68, w * low * k[1]),
-        (0.80, w * low * k[2]),
-        (0.91, w * low * k[3]),
-        (1, 0),
-    ]
+        if k == "back":  # behind her left shoulder the outer sheet bends sharply
+            uncross(mesh(ctx.objs[-1]), (0.160, 0.095, 1.250), (0.205, 0.130, 1.305))
 
 def parting(b: Build) -> None:
     """a drawn line in the valley where the panels of both sides meet, from the arched loops to the back of the crown"""
@@ -2608,7 +2090,7 @@ def parting(b: Build) -> None:
 def fringe_strands(b: Build) -> None:
     """the hair-thin ones: the long strand that crosses the fringe, the small tip at the bridge of the nose, the
     strand that falls over the corner of the right eye, a loose one beside the left ear"""
-    blade(b, "S", "hair_fC", sec="hairline", tw_root=0.10, fine=0.0010, pale=0.024)
+    blade(b, "S", "hair_fC", sec="hairline", tw_root=0.30, fine=0.0010, pale=0.024)
     blade(b, "T1", "hair_fC", sec="hairline", tw_root=0.10)
     blade(
         b=b,
@@ -2620,7 +2102,6 @@ def fringe_strands(b: Build) -> None:
         meet=(-1, 1.6225, 0.0016),
     )
     blade(b, "L1e", "hair_cL", sec="hairline", tw_root=0.10, rigid=(1.625, 1.665))
-    rims(b)
 
 def ear(ps: F64) -> F64:
     """her left side: the locks behind the ear stay close to the neck above the shoulder so that ear, ribbons and
@@ -2628,421 +2109,530 @@ def ear(ps: F64) -> F64:
     f = (ss(1.36, 1.48, ps[:, 2]) * ss(0.062, 0.098, np.abs(ps[:, 0])))[:, None]
     return f * np.array([-0.012, 0.014, 0])
 
+def spot(q: Point | Sequence[Point], s: int) -> F64:
+    """places (x, z, d) of the tables in space, on her left (s = 1) or right (s = -1) side"""
+    x, z, d = np.moveaxis(np.asarray(q, float), -1, 0)
+    down: F64 = -z
+    y0, x0, p = (np.interp(down, -OVAL[:, 0], OVAL[:, i]) for i in (1, 2, 3))
+    y = y0 * np.clip(1 - np.clip(x / x0, 0, 1) ** p, 0.04, 1) ** (1 / p)
+    r = np.hypot(x, y)
+    return np.stack([s * x * (1 + d / r), y * (1 + d / r), z], -1)
+
+def hook(at: Point, s: int, curl: Curl, fy: float = 1.0) -> F64:
+    """a curl from the place `at` on"""
+    g = np.linspace(0, 1, 200)
+    th = np.radians(curl.turn * g)
+    a, r = (np.interp(g, [0, 1], q) for q in (curl.a, curl.r))
+    x, z, d = at
+    t = (spot((x - 0.01, z, d), 1) - spot((x + 0.01, z, d), 1)) * [1, fy, 1]
+    a = np.radians(a) - math.atan2(t[1], -t[0])
+    t_ = np.stack([-s * np.cos(a), -np.sin(a), 0 * a], 1) * np.sin(th)[:, None]
+    t_ = t_ - np.array([0, 0, 1.0]) * np.cos(th)[:, None]
+    steps = (t_ * (r * np.radians(curl.turn) / 199)[:, None])[1:]
+    qs = spot(at, s) * [1, fy, 1] + np.concatenate([np.zeros((1, 3)), np.cumsum(steps, 0)])
+    return qs[np.linspace(0, 199, 8).astype(int)]
+
+def lead(q: Tip | Group, s: int, fy: float = 1.0) -> F64:
+    """the control points of an end below its fork, or of the leading end of a group of them"""
+    return hook(q.at, s, q.curl, fy) if isinstance(q, Tip) else lead(q.ends[q.lead], s, fy)
+
+def shares(ends: Sequence[Tip | Group]) -> tuple[F64, list[Span]]:
+    """borders of the ends across, -1 (to the middle of the back) .. 1, and the middle and half width of each"""
+    e = np.cumsum([q.share for q in ends])
+    e = np.r_[-1, e / e[-1] * 2 - 1]
+    return e, [((a + c) / 2, (c - a) / 2) for a, c in itertools.pairwise(e)]
+
+# how the width of an end runs from the fork to its point: full until the bottom of the curl
+FAT: Final[Table] = [(0, 1), (0.25, 1.04), (0.55, 1.0), (0.72, 0.80), (0.85, 0.50), (0.94, 0.23), (1, 0)]
+# and the ends beside the waist, seen from behind: drawn out over half their length, like a brush stroke
+LONG: Final[Table] = [(0, 1), (0.25, 1.0), (0.45, 0.84), (0.62, 0.60), (0.77, 0.36), (0.90, 0.15), (1, 0)]
+
+def branches(ends: Sequence[Tip | Group], s: int, v: float, leans: Sequence[float], fy: float) -> Fork:
+    """the ends of a body, with the columns from her right to her left. v: half width; leans: see Crest"""
+    e, places = shares(ends)
+    to: list[Branch] = []
+    for q, (_, r), lean in zip(ends, places, leans):
+        w = v * r
+        path = lead(q, s, fy)
+        if isinstance(q, Group):
+            to.append(
+                Branch(
+                    path=path,
+                    w=[(0, 1), (1, 1)],
+                    bow=0.10,
+                    ridges=[
+                        Ridge(
+                            x=s * m_,
+                            h=[(0, 0.10 * w * r_), (0.35, 0.34 * w * r_), (1, 0.34 * w * r_)],
+                            r=(1.05 * r_, 1.05 * r_),
+                        )
+                        for m_, r_ in shares(q.ends)[1]
+                    ],
+                    fork=replace(branches(q.ends, s, w, (0.4, -0.4, 0.3, -0.3), fy), z=q.z),
+                )
+            )
+            continue
+        forwards = sum(q.curl.a) / 2 > 80
+        to.append(
+            Branch(
+                path=path,
+                w=LONG if q.long else FAT,
+                bow=0.24,
+                # the crest of an end wanders over to the inner side of its curl, so it is a blade and no pipe
+                ridges=[
+                    Ridge(
+                        x=[(0, 0.3 * lean * s), (0.6, 0.35 * s), (1, 0)],
+                        h=[(0, 0.06 * w), (0.4, 0.16 * w), (1, 0.10 * w)],
+                        r=(1.0 + 0.4 * s, 1.0 - 0.4 * s),
+                    )
+                ],
+                # one that curls forwards turns its broad side to the side
+                facing=partial(body_n, ax=2.6) if forwards else None,
+                hold=0.8 if forwards else 0.6,
+            )
+        )
+    at: list[float] = e[1:-1].tolist()
+    return Fork(at, to) if s > 0 else Fork([-x for x in reversed(at)], to[::-1])
+
+@final
+@dataclass(frozen=True, slots=True)
+class Crown:
+    """how a body lies on the head"""
+
+    form: Curtain
+    lift: Table  # height of its middle over the form by the way from the root, both in metres
+    swell: float  # so much more behind the ear
+    edge: Edge  # its first argument here: metres from the root
+
+    def laid(self, b: Build, ridges: Sequence[Ridge], length: float) -> Callable[[Lock], None]:
+        """what lays a sheet of this length on the head"""
+
+        def edge(t: F64, x: F64) -> F64:
+            # the crests stand up no further than the furrows go in: the outline stays where it is
+            peak = relief(ridges, t, np.linspace(-1, 1, 41)[None]).max(1, keepdims=True)
+            return relief(ridges, t, x) - 0.6 * peak + self.edge(t * length, x)
+
+        def lift(t: F64) -> F64:
+            return along(t * length, self.lift) + self.swell * ss(0.18, 0.27, t * length)
+
+        return lambda e: wrap(
+            b=b,
+            e=e,
+            z0=1.270,
+            z1=1.345,
+            lift=lift,
+            edge=edge,
+            form=self.form,
+            deep=0.0020,
+        )
+
+def rising(rows: Table) -> list[Span]:
+    """a table without the places that do not come after the one before them"""
+    return [rows[0], *(c for a, c in itertools.pairwise(rows) if c[0] > a[0] + 1e-3)]
+
+def tress(
+    b: Build,
+    name: str,
+    q: Body,
+    top: F64,
+    s: int,
+    swing: Swing,
+    nodes: int,
+    bag: str,
+    group: str,
+    t0z: float,
+    rigid: Span,
+    tone: Table,
+    under: float,
+    nt: int,
+    n: int,
+    facing: Facing | None = None,
+    root: Table = (),
+    twist: Table = (),
+    crown: Crown | None = None,
+) -> Sheet:
+    """one body of the long hair with its chain. top: the points above it; root: its half width on the head by the
+    metres from the root; tone and twist go by the height, t0z: height at which its chain begins"""
+    ps = np.concatenate([top, spot(q.low, s) * [1, q.fy, 1], lead(q.ends[q.lead], s, q.fy)])
+    d = dense(ps)
+    ls = plen(ps)
+    k0 = int(np.argmax(d[:, 2]))
+    down = np.minimum.accumulate(d[k0:, 2])
+
+    def to(z: float) -> float:
+        """the way to the height z, as a share of the length"""
+        return float((k0 + np.searchsorted(-down, -z)) / (len(d) - 1))
+
+    b.chain(name, ps, nodes, swing, group, to(t0z))
+    cut = to(q.z)
+    w: Table = [*((a / ls, c) for a, c in root), *((to(z), c) for z, c in q.w)]
+    w = rising([*([(0.0, w[0][1])] if w[0][0] > 0 else []), *w, (1.0, 0.004)])
+    v = float(np.interp(cut, [a for a, _ in w], [c for _, c in w]))
+    ridges: list[Ridge] = []
+    for (m, r), c in zip(shares(q.ends)[1], q.crests):
+        # a crest leans to one side: there it falls off steeply, like a strand that lies over the next one
+        high, lean = c.low * c.high, s * c.lean
+        x = [(to(z), s * x_) for z, x_ in zip(CREST, c.x)]
+        h = [
+            (1.70, 0.0),
+            (1.66, 0.0011 * high),
+            (1.55, 0.0015 * high),
+            (1.42, 0.0024 * (c.low + high) / 2),
+            (1.30, 0.0036 * c.low),
+        ]
+        ridges.append(
+            Ridge(
+                x=rising([*(p for p in x if p[0] < cut - 0.03), (cut, s * m + 0.3 * lean * r)]),
+                h=rising([*((to(z), h_) for z, h_ in h if to(z) < cut - 0.03), (cut, 0.30 * v * r)]),
+                r=(1.05 * r * (1 + 0.45 * lean), 1.05 * r * (1 - 0.45 * lean)),
+            )
+        )
+
+    b.paths[name] = Strand(line=d, length=ls, facing=body_n, rigid=rigid)
+    return sheet(
+        b=b,
+        bag=bag,
+        name=name,
+        p=ps,
+        w=w,
+        fork=replace(branches(q.ends, s, v, [c.lean for c in q.crests], q.fy), t=cut),
+        ridges=ridges,
+        rigid=rigid,
+        nt=nt,
+        n=n,
+        bow=[(0, 0), (to(1.35), 0.0010), (cut, 0.0035), (1, 0.0035)],
+        k=[(0, 9), (to(1.45), 8.5), (to(1.32), 5.5), (cut, 3.0), (1, 3.0)],
+        h=0.028,
+        twist=[(to(z), a) for z, a in twist] if twist else 0.0,
+        tone=[(to(z), v_) for z, v_ in tone] if tone else 0.0,
+        under=under,
+        valley=0.15,
+        facing=facing,
+        offm=crown.lift if crown else None,
+        shape=crown.laid(b, ridges, ls) if crown else None,
+    )
+
+def press(b: Build, bodies: Sequence[Sheet]) -> None:
+    """the bodies in the order from the uppermost to the lowest: each one is pressed in wherever it would come through
+    those over it (1.2 mm below their underside), softly and with both its sides. So every border that one sees is the
+    border of a body and never the line where two of them cut each other. Nothing moves above 1.46 m; what lies deep
+    inside is left alone"""
+    vs: list[F64] = []
+    over: Faces = []
+    n0 = 0
+    gap = 0.0012
+    for e in bodies:
+        v = b.points(e.lock)
+        fs = [tuple(i - e.base for i in f) for f in b.bags[e.lock.bag].faces[slice(*e.faces)]]
+        if vs:
+            tree = BVHTree.FromPolygons(np.concatenate(vs).tolist(), over)
+            o = unit(np.stack([0.7 * v[:, 0], np.maximum(v[:, 1], 0.02), 0 * v[:, 2]], 1))
+            q = np.zeros(len(v))
+            deep = 0.015 + 0.025 * ss(1.10, 1.19, v[:, 2])  # up there the curls of the others are far away
+            for i in np.where((e.pair == np.arange(len(v))) & (v[:, 2] < 1.46))[0]:
+                a = float(deep[i])
+                if (h := strike(tree, v[i] - o[i] * a, o[i], a + gap)) is not None:
+                    q[i] = a + gap - h
+            v -= o * (_spread(q, fs, e.pair) * ss(1.46, 1.40, v[:, 2]))[:, None]
+        vs.append(v)
+        over += [tuple(i + n0 for i in f) for f in fs]
+        n0 += len(v)
+
+def _spread(q: F64, fs: Faces, pair: Ints) -> F64:
+    """a number per point, taken along to its neighbours again and again so that it runs out softly; both sides of a
+    sheet get the same"""
+    es: Ints = pair[np.array([(f[i], f[i - 1]) for f in fs if len(f) < 5 for i in range(len(f))])]
+    es = es[es[:, 0] != es[:, 1]]
+    ends = np.r_[es[:, 0], es[:, 1]], np.r_[es[:, 1], es[:, 0]]
+    beside = coo_matrix((np.ones(2 * len(es)), ends), shape=(len(q), len(q))).tocsr()
+    beside.data[:] = 1.0
+    c = np.maximum(np.asarray(beside.sum(1)).ravel(), 1)
+    d = q.copy()
+    for _ in range(36):
+        d = np.maximum(q, 0.5 * d + 0.5 * (beside @ d) / c)
+    return d[pair]
+
+def bent(path: Sequence[Point], s: int, close: float = 0.145) -> F64:
+    """an upper path on its side of her: behind her right ear and at the nape the hair stays closer to the neck"""
+    ps = np.array(path, float)
+    if s < 0:
+        f = ss(1.34, 1.50, ps[:, 2])
+        ps[:, 0] *= 1 - close * f * ss(0.160, 0.08, ps[:, 1])
+        ps[:, 1] -= 0.008 * f * ss(0.07, 0.12, ps[:, 1])
+    ps[:, 0] *= s
+    return ps
+
 @final
 @dataclass(frozen=True, slots=True)
 class Panel:
-    """a big lock that runs from the parting over the crown to the hip"""
+    """the upper part of a big lock that runs from the parting over the crown to the hip"""
 
-    path: F64
+    top: F64  # its path down to the shoulders
     lift: float  # height over the form
     root: float  # half width at the parting
     width: float
     tilt: float  # how strongly it is tilted: its rear border lies on the panel behind it
     dip: float
 
-@final
-@dataclass(frozen=True, slots=True)
-class Bend:
-    """bends a lower path for its side: the right side is a relaxed variation of the left one, never a mirror copy"""
-
-    s: int  # 1 her left, -1 her right
-    rng: np.random.Generator
-
-    def __call__(self, path: Sequence[Point], a: float = 1.0, tuck: float = 0.145) -> F64:
-        ps = np.array(path, float)
-        g = np.linspace(0, 1, len(ps))[:, None] ** 1.4
-        if self.s < 0:
-            ps = ps + g * self.rng.normal(0, 1, (1, 3)) * np.array([0.013, 0.010, 0.020]) * a
-            ps[:, 1:] += (np.sin(np.linspace(0, 1, len(ps)) * 5 + self.rng.random() * 6) * 0.006 * g[:, 0])[:, None]
-            f = ss(1.34, 1.50, ps[:, 2])
-            ps[:, 0] *= 1 - tuck * f * ss(0.160, 0.08, ps[:, 1])
-            # behind her right ear and at the nape the hair stays closer to the neck (silhouettes of `prof` and
-            # `cover`)
-            ps[:, 1] -= 0.008 * f * ss(0.07, 0.12, ps[:, 1])
-        ps[:, 0] *= self.s
-        return ps
-
-def outer() -> tuple[dict[str, Panel], dict[str, Bend]]:
-    """the big locks of both sides by their names, and per side (L, R) what bends its lower paths"""
+def outer(s: int) -> dict[str, Panel]:
+    """the big locks of one side by their numbers"""
+    r = s < 0
+    # name, root on the parting, azimuth, via, start before the root, height over the form, half width at the root
+    # and of the panel, tilt, dip, upper path. No two of the same width
+    rows = (
+        [
+            ("1", 0.056, 7, None, 0.022, 0.0010, 0.009, 0.0300, 1.0, 0.0024, B1),
+            ("2", 0.050, 25, None, 0.024, 0.0010, 0.011, 0.0250, 1.0, 0.0012, B2),
+            ("3", 0.034, 42, None, 0.022, 0.0012, 0.012, 0.0330, 1.0, 0.0018, B3),
+            ("5", 0.016, 57, None, 0.018, 0.0014, 0.011, 0.0240, 1.0, 0.0030, B5),
+            ("6", 0.002, 69, None, 0.010, 0.0016, 0.010, 0.0270, 1.0, 0.0074, F3),
+        ]
+        if r
+        else [
+            ("1", 0.056, 9, None, 0.022, -0.0014, 0.009, 0.0285, 0.2, 0.0, B1),
+            ("2", 0.052, 24, None, 0.026, 0.0006, 0.011, 0.0330, 1.0, 0.0010, B2),
+            ("3", 0.034, 38, (0.040, 0.068, 1.70), 0.026, 0.0010, 0.0125, 0.0230, 1.0, 0.0016, B3),
+            ("5", 0.010, 49.5, (0.060, 0.052, 1.690), 0.024, 0.0018, 0.0150, 0.0270, 1.0, 0.0026, B5),
+            ("6", -0.016, 62, (0.067, 0.030, 1.684), 0.015, 0.0012, 0.0155, 0.0205, 1.0, 0.0036, F3),
+        ]
+    )
     panels: dict[str, Panel] = {}
-    bends: dict[str, Bend] = {}
-    for s, sd in ((1, "L"), (-1, "R")):
-        r = s < 0
-        var = bends[sd] = Bend(s, np.random.default_rng(7 if r else 3))
-        # name, root on the parting, azimuth, via, start before the root, height over the form, half width at the root
-        # and of the panel, tilt, dip, lower path. No two of the same width
-        rows = (
-            [
-                ("1", 0.056, 7, None, 0.022, 0.0010, 0.009, 0.0300, 1.0, 0.0024, B1),
-                ("2", 0.050, 25, None, 0.024, 0.0010, 0.011, 0.0250, 1.0, 0.0012, B2),
-                ("3", 0.034, 42, None, 0.022, 0.0012, 0.012, 0.0330, 1.0, 0.0018, B3),
-                ("5", 0.016, 57, None, 0.018, 0.0014, 0.011, 0.0240, 1.0, 0.0030, B5),
-                ("6", 0.002, 69, None, 0.010, 0.0016, 0.010, 0.0270, 1.0, 0.0074, F3),
-            ]
-            if r
-            else [
-                ("1", 0.056, 9, None, 0.022, -0.0014, 0.009, 0.0285, 0.2, 0.0, B1),
-                ("2", 0.052, 24, None, 0.026, 0.0006, 0.011, 0.0330, 1.0, 0.0010, B2),
-                ("3", 0.034, 38, (0.040, 0.068, 1.70), 0.026, 0.0010, 0.0125, 0.0230, 1.0, 0.0016, B3),
-                ("5", 0.010, 49.5, (0.060, 0.052, 1.690), 0.024, 0.0018, 0.0150, 0.0270, 1.0, 0.0026, B5),
-                ("6", -0.016, 62, (0.067, 0.030, 1.684), 0.015, 0.0012, 0.0155, 0.0205, 1.0, 0.0036, F3),
-            ]
+    for k, ry, a, via, sw, lift, rw, w, tilt, dip, lower in rows:
+        low = bent(lower, s, 0.080 if k == "6" else 0.120 if k == "5" else 0.145)
+        low = low if r or k not in "56" else low + ear(low) * 0.75
+        h_ = crown(ry, a, s, via, sweep=sw)
+        panels[k] = Panel(
+            top=np.concatenate([np.where((h_[:, 2] < 1.70)[:, None], dome(h_), h_), low]),
+            lift=lift,
+            root=rw,
+            width=w,
+            tilt=tilt,
+            dip=dip,
         )
-        for k, ry, a, via, sw, lift, rw, w, tilt, dip, lower in rows:
-            low = var(lower, tuck=0.080 if k == "6" else 0.120 if k == "5" else 0.145)
-            low = low if r or k not in "56" else low + ear(low) * 0.75
-            h_ = crown(ry, a, s, via, sweep=sw)
-            panels[sd + k] = Panel(
-                path=np.concatenate([np.where((h_[:, 2] < 1.70)[:, None], dome(h_), h_), low]),
-                lift=lift,
-                root=rw,
-                width=w,
-                tilt=tilt,
-                dip=dip,
-            )
-    return panels, bends
+    return panels
 
-def back(b: Build) -> None:
-    panels, bends = outer()
-    form = Curtain([q.path for q in panels.values()])
-    for s, sd in ((1, "L"), (-1, "R")):
-        r = s < 0
-        var = bends[sd]
-        # where the end of a lock begins to turn, and by how many degrees
-        sw: dict[str, Span] = (
-            {
-                "1": (0.68, 28),
-                "2": (0.70, -22),
-                "3": (0.64, 34),
-                "4": (0.62, -22),
-                "5": (0.66, 24),
-                "6": (0.68, -12),
-                "7": (0.6, 4),
-            }
-            if r
-            else {
-                "1": (0.70, -14),
-                "2": (0.68, 26),
-                "3": (0.66, -30),
-                "4": (0.62, 24),
-                "5": (0.64, -22),
-                "6": (0.68, 8),
-                "7": (0.6, 0),
-            }
-        )
+def fan_n(ps: F64) -> F64:
+    """the fan beside the arms turns until it shows its broad side to front and back"""
+    n = body_n(ps)
+    return unit(n - np.array([1.0, 0, 0]) * (n[:, :1] * 0.62 * ss(1.33, 1.02, ps[:, 2])[:, None]))
+
+# in this order they lie over each other on each side
+ORDER: Final[tuple[str, ...]] = ("b6", "b5", "b3", "b2", "b1", "b7", "b4", "m3", "m1", "m2", "i2", "i1")
+
+def back(b: Build) -> dict[str, Sheet]:
+    """the long hair behind her -> the bodies that begin on the crown"""
+    sides = {"L": 1, "R": -1}
+    panels = {sd: outer(s) for sd, s in sides.items()}
+    form = Curtain(
+        [
+            np.concatenate([p.top, spot(TRESS[sd + k].low, s), lead(TRESS[sd + k].ends[TRESS[sd + k].lead], s)])
+            for sd, s in sides.items()
+            for k, p in panels[sd].items()
+        ]
+    )
+    bodies: dict[str, Sheet] = {}
+    for sd, s in sides.items():
         # crown panels that run on as the big outer locks: thin bands that lie on the form of the head, the front one
-        # always over the one behind it. Down from the shoulders they gain body and come apart
-        for k, low, t0z in (
-            ("1", 1.0, 1.580),
-            ("2", 1.02, 1.566),
-            ("3", 0.96, 1.588),
-            ("5", 1.06, 1.560),
-            ("6", 0.95, 1.574),
-        ):
-            crown_panel(b, form, panels[sd + k], s, k, low, t0z, sw[k])
-        for k, low, ph in (("4", B4, SOFT), ("7", F2, FAN)):
-            ps = var(low)
-            ps = ps if r else ps + ear(ps) * 0.8
-            # they hang between the big locks and the middle layer until they come out below the shoulders
-            ps = form.under(ps, 0.006 if k == "4" else 0.007)
-            w = (1, 1) if k == "4" else (0.60, 0.55)
-            _ = b.main(
+        # always over the one behind it. Down from the shoulders they gain body, pass over each other and come apart
+        for k, p in panels[sd].items():
+            bodies[f"hair_b{sd}{k}"] = crown_panel(b, form, p, s, k)
+        for k, upper, swing in (("4", B4, SOFT), ("7", F2, FAN)):
+            ps = bent(upper, s)
+            ps = ps if s < 0 else ps + ear(ps) * 0.8
+            bodies[f"hair_b{sd}{k}"] = tress(
+                b=b,
                 name=f"hair_b{sd}{k}",
-                p=ps,
-                hw=[
-                    (0, 0.008),
-                    (0.12, 0.018 * w[0]),
-                    (0.36, 0.0230 * w[0]),
-                    (0.52, 0.0195 * w[1]),
-                    (0.66, 0.0130 * w[1]),
-                    (0.80, 0.0068 * w[1]),
-                    (0.91, 0.0024 * w[1]),
-                    (1, 0),
-                ],
-                swing=ph,
+                q=TRESS[sd + k],
+                # they hang between the big locks and the middle layer until they come out below the shoulders
+                top=form.under(ps, 0.006 if k == "4" else 0.007),
+                s=s,
+                swing=swing,
                 nodes=11,
-                h=[(0, 0.25), (0.4, 0.30), (1, 0.5)],
-                n=60,
-                k=[(0, 8), (0.4, 4), (0.7, 0), (1, 0)],
-                twist=[(0, 0), (1, s * 0.5)],
-                under=0.5 if k == "4" else 0.08,
-                rigid=(1.49, 1.56),
+                bag="back",
+                group="hair_back",
                 t0z=1.555,
-                tw_tip=0.10,
-                sw=sw[k],
-                cut=0.84,
-                tone=[(0, 0.35), (0.5, 0.22), (1, 0.08)]
+                rigid=(1.49, 1.56),
+                tone=[(1.56, 0.35), (1.3, 0.22), (1.1, 0.10)]
                 if k == "4"
-                else [(0, 0.62), (0.24, 0.50), (0.38, 0.12), (1, 0)],
+                else [(1.56, 0.62), (1.42, 0.50), (1.28, 0.12), (1.1, 0.0)],
+                under=0.5 if k == "4" else 0.08,
+                nt=17,
+                n=80,
+                facing=fan_n if k == "7" else None,
             )
-            b.part(
-                name=f"hair_b{sd}{k}",
-                seed=int(k) + (20 if r else 0),
-                n=3 if k == "4" else 2,
-                under=0.4 if k == "4" else 0.1,
-            )
-        q0 = np.random.default_rng(21 if r else 8)
-        clumps(b, s, var, q0)
-        middle_layer(b, form, s, var, q0)
-        inner_layer(b, form, s, var)
-    # closes the nape
-    _ = b.between(
-        a_="hair_iL1",
-        b_="hair_iR1",
-        be0=0.5,
-        be1=0.5,
-        a=0.0,
-        b=0.80,
+        bodies |= middle_layer(b, form, s)
+        bodies |= inner_layer(b, form, s)
+        between(
+            b=b,
+            one=f"hair_i{sd}1",
+            two=f"hair_i{sd}2",
+            end=0.98,
+            w=0.026,
+            seed=200 + (50 if s < 0 else 0),
+            lift=-0.004,
+            h=0.25,
+            tone=[(0, 0.90), (0.3, 0.78), (1, 0.66)],
+        )
+    # a few slim free strands: some run across the bodies, some swing out in loops beside and behind them. They come out
+    # from under a body and hang on its chain
+    for q in FREE:
+        s = 1 if q.chain[6] == "L" else -1
+        w = q.w
+        _ = b.lock(
+            bag="wisp",
+            p=np.concatenate([spot(q.way, s), hook(q.at, s, q.curl)]),
+            w=[(0, w * 0.2), (0.12, w * 0.6), (0.35, w), (0.62, w), (0.80, w * 0.72), (0.92, w * 0.32), (1, 0)],
+            h=0.50,
+            sec="both",
+            n=64,
+            style=Style(chains=q.chain, steady=True, tw_root=0.10, under=0.1, wob=0.05),
+        )
+    between(
+        b=b,
+        one="hair_iL1",
+        two="hair_iR1",
+        end=0.34,
         w=0.030,
         seed=260,
-        bag="inner",
         lift=-0.002,
         h=0.16,
         tone=[(0, 0.92), (0.3, 0.80), (1, 0.68)],
-        under=0.05,
-        root=0.8,
+    )
+    for sd in sides:
+        press(b, [bodies[f"hair_{k[0]}{sd}{k[1]}"] for k in ORDER])
+    return {f"hair_b{sd}{k}": bodies[f"hair_b{sd}{k}"] for sd in sides for k in panels[sd]}
+
+def between(b: Build, one: str, two: str, end: float, w: float, seed: int, lift: float, h: float, tone: Table) -> None:
+    """a dark lock in the middle between two bodies of the inner layer, skinned to both, so that the hair stays closed
+    when it streams. end: how far it reaches, as a share of their length"""
+    rng = np.random.default_rng(5000 + seed)
+    q = np.linspace(0.0, end, 15)
+    g = np.linspace(0, 1, 15)
+    x, _t1, s1, n1 = b.at(one, q)
+    y, _t2, _s2, n2 = b.at(two, q)
+    ph = rng.random(2) * 6.28
+    p = (
+        x * 0.5
+        + y * 0.5
+        + unit(n1 * 0.5 + n2 * 0.5) * (lift + 0.0040 * np.sin(ph[0] + g * 6) * g)[:, None]
+        + s1 * (0.0040 * np.sin(ph[1] + g * 7) * g)[:, None]
+    )
+    rigid = b.paths[one].rigid
+    _ = b.lock(
+        bag="inner",
+        p=p,
+        w=w,
+        h=h,
+        sec="mid",
+        n=int(30 + 50 * end),
+        style=Style(
+            chains=[(one, 0.5), (two, 0.5)],
+            rigid=rigid if rigid and p[0, 2] > rigid[0] else None,
+            tone=tone,
+            under=0.05,
+            twist=[(0, 0), (1, rng.normal(0, 0.5))],
+            tw_root=0.36,
+            root=0.8,
+            span=(0.0, end),
+            melt=(0.055, 0.055),
+            wob=0.10,
+        ),
     )
 
-def crown_panel(b: Build, form: Curtain, q: Panel, s: int, k: str, low: float, t0z: float, sw: Span) -> None:
-    """low: share of its width that is left in the lower half; t0z: height at which its chain begins"""
-    r = s < 0
-    name = f"hair_b{'R' if r else 'L'}{k}"
-    lift, tilt = q.lift, q.tilt
-    ls = plen(q.path)
+def crown_panel(b: Build, form: Curtain, q: Panel, s: int, k: str) -> Sheet:
+    sd = "R" if s < 0 else "L"
     fan = k == "6"
-    # it rises a little beside the parting
-    off = [
-        (0, -0.010),
-        (0.010, -0.0032),
-        (0.020, lift * 0.5 + 0.0008),
-        (0.036, lift + 0.0021),
-        (0.070, lift + 0.0019),
-        (0.150, lift - 0.0007 * (not fan)),
-        (0.30, lift - 0.0002 * (not fan)),
-        (0.5, lift * 0.8),
-        (0.8, 0),
-    ]
-    made = b.main(
-        name=name,
-        p=q.path,
-        hw=hwt(ls, q.root, q.width, low),
+    lift, w = q.lift, q.width
+
+    def edge(m: F64, x: F64) -> F64:
+        behind = [0, 0.0002, 0.0004, 0.0005, 0.0007, 0.0028, 0.0044]
+        return q.tilt * 0.5 * (1 - s * x) * np.interp(m, [0, 0.016, 0.04, 0.072, 0.112, 0.19, 0.27], behind) - q.dip * (
+            0.5 * (1 + s * x)
+        ) ** np.interp(m, [0.104, 0.208], [4.0, 1.3]) * np.interp(
+            m, [0, 0.024, 0.064, 0.20, 0.28], [0, 0.3, 1.0, 1.0, 0.30 if fan else 1.0]
+        )
+
+    return tress(
+        b=b,
+        name=f"hair_b{sd}{k}",
+        q=TRESS[sd + k],
+        top=q.top,
+        s=s,
         swing=FAN if fan else SOFT,
         nodes=12,
-        sec="flat",
-        h=[(0, 0.045), (0.16, 0.045), (0.36, 0.11), (0.50, 0.26), (0.7, 0.42), (1, 0.5)],
-        n=138,
-        k=[(0, 9), (0.2, 8.5), (0.4, 5), (0.7, 0), (1, 0)],
-        t0z=t0z,
-        offm=off,
-        twist=[
-            (0, 0),
-            (0.12, 0),
-            (0.26, -s * 0.08 * tilt),
-            (0.45, -s * 0.14 * tilt),
-            (1, s * (0.45 if k in "25" else -0.35)),
-        ],
+        bag="back",
+        group="hair_back",
+        t0z={"1": 1.580, "2": 1.566, "3": 1.588, "5": 1.560, "6": 1.574}[k],
+        rigid=(1.49, 1.590),
+        tone=(),
         under=0.10 if fan else 0.5,
-        tw_tip=0.10,
-        sw=sw,
-        cut=0.84,
-        tone=[(0, 0), (1, 0)] if k in "125" else [(0, 0), (0.3, 0.0), (0.45, 0.10), (1, 0.05)],
+        nt=29 if k in "36" and s < 0 else 25,
+        n=112,
+        facing=fan_n if fan else partial(body_n, ax=1.5) if k == "5" else None,
+        root=[(0, q.root), (0.03, q.root + (w - q.root) * 0.45), (0.09, w * 0.97), (0.15, w)],
+        twist=[
+            (1.70, 0),
+            (1.55, 0),
+            (1.42, -s * 0.08 * q.tilt),
+            (1.30, -s * 0.14 * q.tilt),
+            (1.12, -s * 0.10 * q.tilt),
+        ],
+        crown=Crown(
+            form=form,
+            # it rises a little beside the parting
+            lift=[
+                (0, -0.010),
+                (0.010, -0.0032),
+                (0.020, lift * 0.5 + 0.0008),
+                (0.036, lift + 0.0021),
+                (0.070, lift + 0.0019),
+                (0.120, lift - 0.0007 * (not fan)),
+                (0.24, lift - 0.0002 * (not fan)),
+                (0.40, lift * 0.8),
+                (0.64, 0),
+            ],
+            swell=(0.0028 if s < 0 else 0.0016) * fan,
+            edge=edge,
+        ),
     )
 
-    def edge(t: F64, x: F64) -> F64:
-        behind = [0, 0.0002, 0.0004, 0.0005, 0.0007, 0.0028, 0.0044]
-        return tilt * 0.5 * (1 - s * x) * np.interp(t, [0, 0.02, 0.05, 0.09, 0.14, 0.24, 0.34], behind) - q.dip * (
-            0.5 * (1 + s * x)
-        ) ** np.interp(t, [0.13, 0.26], [4.0, 1.3]) * np.interp(
-            t, [0, 0.03, 0.08, 0.25, 0.35], [0, 0.3, 1.0, 1.0, 0.30 if fan else 1.0]
-        )
-
-    wrap(
-        b=b,
-        e=made,
-        z0=1.270,
-        z1=1.345,
-        lift=lambda t: along(t * 0.84 * ls, off) + (0.0028 if r else 0.0016) * fan * ss(0.22, 0.33, t),
-        edge=edge,
-        form=form,
-        deep=0.0020,
-    )
-    b.part(name, int(k) + (20 if r else 0), n=4 if k in "125" else 3, a=(0.36, 0.50), under=0.1 if fan else 0.4)
-
-def clumps(b: Build, s: int, var: Bend, q0: np.random.Generator) -> None:
-    """what joins the big locks behind and what leaves them"""
-    r = s < 0
-    big = f"hair_b{'R' if r else 'L'}"
-    more = 50 if r else 0
-    # locks between the big ones: inside a clump they reach the tips, between two clumps they end early (gaps open
-    # below the waist)
-    for i, (a_, b_, e0, e1, a, e, w, l0, l1, tn) in enumerate(
-        [
-            ("1", "2", 0.48, 0.40, 0.40, 0.96, 0.0150, -0.003, -0.004, 0.10),
-            ("1", "2", 0.25, 0.10, 0.52, 1.02, 0.0090, -0.004, 0.020, 0.0),
-            ("2", "3", 0.50, 0.45, 0.38, 0.80, 0.0165, -0.005, -0.002, 0.34),
-            ("3", "4", 0.40, 0.55, 0.40, 1.01, 0.0135, -0.004, 0.014, 0.05),
-            ("4", "5", 0.40, 0.35, 0.36, 0.80, 0.0165, -0.005, 0.000, 0.38),
-            ("5", "6", 0.35, 0.42, 0.34, 0.66, 0.0140, -0.005, -0.002, 0.36),
-            ("5", "6", 0.86, 0.90, 0.46, 0.99, 0.0110, -0.002, 0.004, 0.12),
-            ("6", "7", 0.35, 0.30, 0.40, 0.90, 0.0085, -0.004, 0.006, 0.05),
-        ]
-    ):
-        _ = b.between(
-            a_=big + a_,
-            b_=big + b_,
-            be0=e0,
-            be1=e1,
-            a=a,
-            b=e,
-            w=w,
-            seed=i + more,
-            lift=l0,
-            lift1=l1,
-            tone=tn,
-            under=0.4 if b_ in "345" else 0.1,
-            sw=(0.45, q0.uniform(-38, 38)),
-        )
-    for i, (k, x0, x1, d0, d1, a, e, w, cu) in enumerate(
-        [
-            ("1", -0.012, -0.036, -0.004, 0.014, 0.46, 0.93, 0.0095, 0),
-            ("2", 0.012, 0.034, -0.004, 0.016, 0.50, 1.03, 0.0110, 0),
-            ("3", -0.012, -0.026, -0.004, 0.016, 0.52, 1.0, 0.0085, 0),
-            ("5", 0.012, 0.038, -0.004, 0.010, 0.50, 1.05, 0.0115, 0),
-            ("5", -0.010, -0.024, -0.004, -0.014, 0.54, 0.97, 0.0080, 0),
-            ("6", 0.008, 0.036, -0.003, 0.004, 0.46, 1.02, 0.0085, 0.03),
-            ("6", -0.008, -0.036, -0.003, -0.010, 0.48, 0.96, 0.0110, -0.02),
-            ("7", 0.003, 0.020, -0.002, 0.004, 0.36, 0.86, 0.0042, 0.05),
-            ("4", 0.008, 0.028, -0.004, 0.012, 0.54, 1.05, 0.0075, 0),
-        ]
-    ):
-        _ = b.peel(
-            name=big + k,
-            x0=x0 * s,
-            x1=x1 * s,
-            d0=d0,
-            d1=d1,
-            a=a,
-            b=e,
-            w=w,
-            seed=i + more,
-            curl=cu * s,
-            under=0.1 if k in "67" else 0.4,
-            sw=(0.5, q0.uniform(-40, 40)),
-        )
-    # free loops that open the silhouette: one far out at the side, one behind the back (skinned to the big locks
-    # next to them)
-    for ps, w, ch in (
-        (F5, (0.0062, 0.0080, 0.0062, 0.0034), big + "6"),
-        (S1 if r else S2, (0.0046, 0.0058, 0.0046, 0.0026), big + "2"),
-    ):
-        _ = b.lock(
-            bag="wisp",
-            p=var(ps),
-            w=[(0, 0.002), (0.2, w[0]), (0.55, w[1]), (0.80, w[2]), (0.93, w[3]), (1, 0)],
-            h=0.52,
-            sec="both",
-            n=60,
-            style=Style(chains=ch, tw_root=0.2, twist=[(0, 0), (1, s * 0.8)], under=0.0, wob=0.08),
-        )
-    # hair-thin strands that swing free of the mass
-    for i, (k, x1, d1, a, e, w, cu) in enumerate(
-        [
-            ("1", -0.016, 0.030, 0.42, 0.86, 0.0026, -0.03),
-            ("3", 0.022, 0.036, 0.40, 0.92, 0.0030, 0.03),
-            ("5", 0.034, 0.028, 0.36, 0.94, 0.0030, 0.02),
-            ("6", 0.040, 0.008, 0.44, 0.96, 0.0026, -0.04),
-            ("2", -0.022, 0.026, 0.50, 0.98, 0.0024, 0.03),
-        ]
-    ):
-        _ = b.peel(
-            name=big + k,
-            x0=0.004 * s,
-            x1=x1 * s,
-            d0=0.003,
-            d1=d1,
-            a=a,
-            b=e,
-            w=w,
-            seed=20 + i + more,
-            bag="stray",
-            curl=cu * s,
-            pw=1.0,
-            under=0.1,
-            h=0.6,
-            sw=(0.4, q0.uniform(-30, 30)),
-            wave=0.006,
-        )
-
-def middle_layer(b: Build, form: Curtain, s: int, var: Bend, q0: np.random.Generator) -> None:
+def middle_layer(b: Build, form: Curtain, s: int) -> dict[str, Sheet]:
     """darker, hangs straighter and fills between the outer locks"""
     r = s < 0
-    mid = f"hair_m{'R' if r else 'L'}"
+    sd = "R" if r else "L"
 
     def start(a: float, z: float, o: float) -> F64:
         return dome(az(a, z) * [s, 1, 1], o) if r else az(a, z, o) * [s, 1, 1]
 
-    for i, (low, a) in enumerate(((M1, 21), (M2, 42), (M3, 66)) if r else ((M1, 18), (M2, 34), (M3, 47))):
-        ps = var(low, 0.8)
+    made: dict[str, Sheet] = {}
+    for i, (upper, a) in enumerate(((M1, 21), (M2, 42), (M3, 66)) if r else ((M1, 18), (M2, 34), (M3, 47))):
+        ps = bent(upper, s)
         ps = ps if r else ps + ear(ps)
-        ps = np.concatenate([[start(a, 1.64, -0.013), start(a, 1.585, -0.012)], ps])
-        _ = b.main(
-            name=f"{mid}{i + 1}",
-            p=form.under(ps, 0.0145),
-            hw=[
-                (0, 0.012),
-                (0.1, 0.022),
-                (0.38, 0.0260),
-                (0.54, 0.0215),
-                (0.68, 0.0150),
-                (0.81, 0.0080),
-                (0.92, 0.0028),
-                (1, 0),
-            ],
+        name = f"hair_m{sd}{i + 1}"
+        made[name] = tress(
+            b=b,
+            name=name,
+            q=TRESS[f"m{sd}{i + 1}"],
+            top=form.under(np.concatenate([[start(a, 1.64, -0.013), start(a, 1.585, -0.012)], ps]), 0.0145),
+            s=s,
             swing=MID,
             nodes=10,
             bag="mid",
             group="hair_mid",
-            h=[(0, 0.22), (0.4, 0.28), (1, 0.5)],
-            n=48,
-            k=[(0, 8), (0.4, 5), (0.7, 0), (1, 0)],
-            tone=[(0, 0.62), (0.3, 0.55), (0.6, 0.44), (1, 0.28)],
             t0z=1.57,
             rigid=(1.50, 1.58),
-            twist=[(0, 0), (1, s * 0.4)],
+            tone=[(1.62, 0.62), (1.35, 0.55), (1.15, 0.44), (1.0, 0.36)],
             under=0.4,
-            cut=0.84,
-            sw=(0.62, q0.uniform(-40, 40)),
+            nt=19,
+            n=70,
+            facing=fan_n if i == 2 else None,
         )
-        b.part(f"{mid}{i + 1}", 40 + i + (20 if r else 0))
-    for i, (a_, b_, e0, e1, a, e, w) in enumerate(
-        [
-            ("1", "2", 0.4, 0.5, 0.30, 0.90, 0.0150),
-            ("2", "3", 0.35, 0.45, 0.30, 0.86, 0.0150),
-            ("2", "3", 0.7, 0.78, 0.45, 1.0, 0.0095),
-        ]
-    ):
-        _ = b.between(
-            a_=mid + a_,
-            b_=mid + b_,
-            be0=e0,
-            be1=e1,
-            a=a,
-            b=e,
-            w=w,
-            seed=100 + i + (50 if r else 0),
-            bag="mid",
-            lift=-0.004,
-            lift1=-0.010 if i % 2 else 0.006,
-            tone=0.58,
-            under=0.4,
-            sw=(0.5, q0.uniform(-45, 45)),
-        )
+    return made
 
-def inner_layer(b: Build, form: Curtain, s: int, var: Bend) -> None:
+def inner_layer(b: Build, form: Curtain, s: int) -> dict[str, Sheet]:
     """dark, seen beside the neck and between arms and skirt"""
     r = s < 0
-    inner = f"hair_i{'R' if r else 'L'}"
-    more = 50 if r else 0
+    sd = "R" if r else "L"
     m = np.array([s, 1, 1])
     starts: tuple[list[Point | F64], list[Point | F64]] = (
         (
@@ -3052,88 +2642,29 @@ def inner_layer(b: Build, form: Curtain, s: int, var: Bend) -> None:
         if r
         else ([az(26, 1.60, -0.024)], [az(48, 1.60, -0.022), (0.0700, 0.0820, 1.555), (0.0745, 0.0690, 1.525)])
     )
-    for i, (low, start) in enumerate(zip((I1, I2), starts)):
-        ps = var(low, 0.6)
+    made: dict[str, Sheet] = {}
+    for i, (upper, start) in enumerate(zip((I1, I2), starts)):
+        ps = bent(upper, s)
         ps = np.concatenate([np.array(start), ps if r else ps + ear(ps)])
-        _ = b.main(
-            name=f"{inner}{i + 1}",
-            p=form.under(ps, 0.022 if r or not i else 0.016),  # behind her right ear, not through it
-            hw=[
-                (0, 0.022 if r else 0.018),
-                (0.05, 0.026 if r else 0.020),
-                (0.12, 0.032 if r else 0.024),
-                (0.45, 0.033),
-                (0.75, 0.027),
-                (0.9, 0.014),
-                (1, 0),
-            ],
+        name = f"hair_i{sd}{i + 1}"
+        made[name] = tress(
+            b=b,
+            name=name,
+            q=TRESS[f"i{sd}{i + 1}"],
+            top=form.under(ps, 0.022 if r or not i else 0.016),  # behind her right ear, not through it
+            s=s,
             swing=INN,
             nodes=9,
             bag="inner",
             group="hair_inner",
-            h=0.22,
-            n=60,
-            k=[(0, 7), (0.5, 3), (1, 0)],
-            tone=[(0, 0.90), (0.12, 0.80), (0.4, 0.70), (1, 0.62)],
             t0z=1.56,
             rigid=(1.50, 1.57),
+            tone=[(1.60, 0.90), (1.45, 0.80), (1.2, 0.70), (1.0, 0.60)],
             under=0.08,
+            nt=19,
+            n=60,
         )
-    _ = b.between(
-        a_=inner + "1",
-        b_=inner + "2",
-        be0=0.5,
-        be1=0.5,
-        a=0.0,
-        b=0.98,
-        w=0.026,
-        seed=200 + more,
-        bag="inner",
-        lift=-0.004,
-        h=0.25,
-        tone=[(0, 0.90), (0.3, 0.78), (1, 0.66)],
-        under=0.05,
-        root=0.8,
-    )
-    for k, x0, x1, d1, seed, tn, under in (
-        ("2", 0.012, 0.034, -0.010, 210, 0.85, 0.1),
-        ("1", 0.010, 0.03, -0.008, 211, 0.9, 0.05),
-    ):
-        _ = b.peel(
-            name=inner + k,
-            x0=s * x0,
-            x1=s * x1,
-            d0=-0.002,
-            d1=d1,
-            a=0.35,
-            b=1.0,
-            w=0.012,
-            seed=seed + more,
-            bag="inner",
-            tone=tn,
-            under=under,
-        )
-
-def lay(tree: BVHTree, p: Points, lift: float = 0.0013, free: float = 0.45, over: float = 0.010) -> F64:
-    """a small piece lies on the hair that is already there: the upper part of its path is put on that surface (`lift`
-    metres above it, the root is a point); further down it goes its own way, but passes over what lies up to `over`
-    metres above it instead of diving into it"""
-    ds = dense(p, 17)
-    n = hull_n(ds)
-    q = on_hull(ds)
-    g = np.linspace(0, 1, 17)
-    d0 = ((ds - q) * n).sum(1)
-    d = d0.copy()
-    for i in range(17):
-        h = tree.ray_cast((q[i] + n[i] * 0.040).tolist(), (-n[i]).tolist(), 0.070)[0]
-        if h is None:
-            continue
-        t = float((np.array(h[:]) - q[i]).dot(n[i])) + lift * min(1.0, 0.2 + g[i] / 0.3)
-        w = 1 - ss1(free, free + 0.3, g[i])
-        d[i] = t * w + (max(d0[i], t) if t - d0[i] < over else d0[i]) * (1 - w)
-    for _ in range(2):
-        d = soft(d, np.array([0.25, 0.5, 0.25]))
-    return ds + n * (d - d0)[:, None]
+    return made
 
 # ---- her front hair: every lock is written down as rows (millimetres: x y z half width | turn in degrees | roundness
 # 1/m) from the root to the tip, solved from its two drawn edges in six views at once
@@ -3268,7 +2799,11 @@ def blade(
         a = w * q
         b.rims.append(
             Rim(
+                lock=name,
+                column=int(np.argmax(sg * r.sec.x[: r.sec.upper])),
+                drawn=vs.copy(),
                 line=rs + s * (sg * np.sin(a) / q)[:, None] - ns * ((1 - np.cos(a)) / q)[:, None],
+                share=t,
                 normal=ns * np.cos(a)[:, None] + s * (sg * np.sin(a))[:, None],
                 along=tn * sg,
                 z0=z0,
@@ -3279,31 +2814,40 @@ def blade(
             )
         )
 
-def rims(b: Build, r0: float = 0.00034) -> None:
+def rims(b: Build, moved: dict[str, F64], r0: float = 0.00034) -> None:
     """the lines where the front hair ends against the forehead: a thread along the border of a lock, pointed at both
     ends; towards the point of a window it swells away from the lock, so that the two lines run together in a dark
-    wedge as they are drawn"""
+    wedge as they are drawn. moved: the points of the locks as they lie now"""
     vs: list[F64] = []
     fs: Faces = []
     ws: dict[str, list[tuple[Ints, F64]]] = {}
     n = 0
     c = np.linspace(0, 2 * np.pi, 6, endpoint=False)
     for e in b.rims:
-        za, high = e.top, e.line[:, 2]
-        i = np.where((high > e.z0 - 0.007) & (high < za + 0.017))[0]
+        # the border has moved with its lock since the line was drawn
+        lock = b.named[e.lock]
+        rings, m = lock.rows()
+        d: F64 = (moved[e.lock] - e.drawn)[np.arange(rings) * m + e.column]
+        line = e.line + read(e.share, lock.share[:-1], d)
+        za, high = e.top, line[:, 2]
+        # beside the windows of the forehead it begins where the locks leave the skin
+        above = -0.0012 if e.lock in ("A1", "A2", "R2", "L2") else 0.017
+        i = np.where((high > e.z0 - 0.007) & (high < za + above))[0]
+        if len(i) < 6:
+            continue
         i = i[np.r_[0 : len(i) - 1 : 2, len(i) - 1]]
         k = len(i)
         g = np.linspace(0, 1, k)
         z: F64 = high[i]
-        m: F64 = e.normal[i]
+        up: F64 = e.normal[i]
         sw = e.swell * ss(za - 0.0040, za + 0.0005, z) * (1 - ss(za + 0.002, za + 0.008, z))
         r = (r0 + sw) * np.minimum(np.minimum(g, 1 - g) / 0.16, 1) ** 0.8 + 1e-6
-        out = np.cross(e.along[i], m)
-        p = e.line[i] + m * 0.0002 + out * (sw - 0.00015)[:, None]
+        out = np.cross(e.along[i], up)
+        p = line[i] + up * 0.0002 + out * (sw - 0.00015)[:, None]
         v = (
             p[:, None]
             + out[:, None] * (np.cos(c)[None] * r[:, None])[..., None]
-            + m[:, None] * (np.sin(c)[None] * np.minimum(r, r0)[:, None])[..., None]
+            + up[:, None] * (np.sin(c)[None] * np.minimum(r, r0)[:, None])[..., None]
         ).reshape(-1, 3)
         f: Faces = [
             (a * 6 + q, a * 6 + (q + 1) % 6, (a + 1) * 6 + (q + 1) % 6, (a + 1) * 6 + q)
@@ -3343,11 +2887,11 @@ def rims(b: Build, r0: float = 0.00034) -> None:
 
 FRONT: Final[dict[str, Drawn]] = {
     "FR": Drawn(
-        root=[(-5, -42, 1686, 2.0, 0, 14)],
+        root=[(-3, -44, 1689, 2.0, 0, 14)],
         th=0.6,
         rows=[
-            (-13, -47.2, 1676, 2.6, 0, 14),
-            (-19.5, -57, 1665, 3.6, 0, 14),
+            (-9.5, -52.0, 1679, 4.2, 0, 14),
+            (-17.5, -59, 1666, 4.6, 0, 14),
             (-25.8, -63.1, 1652, 3.4, 0, 14),
             (-29.2, -64.7, 1640.5, 2.6, 0, 14),
             (-30.7, -65.5, 1632, 1.4, 0, 14),
@@ -3442,10 +2986,10 @@ FRONT: Final[dict[str, Drawn]] = {
         tz=1563.5,
         rows=[
             (1.5, -53.8, 1687, 1.5, 5.6, 20),
-            (9.7, -66.2, 1673, 4.2, 25.8, 21.9),
-            (13.6, -72.8, 1662.1, 5.4, 34.2, 22.8),
-            (15.7, -77.3, 1651.6, 6.3, 38, 23.4),
-            (16.6, -80.5, 1641.7, 7.1, 40, 23.9),
+            (6.6, -66.2, 1673, 2.4, 25.8, 21.9),
+            (10.2, -72.8, 1662.1, 3.2, 34.2, 22.8),
+            (13.6, -77.3, 1651.6, 5.2, 38, 23.4),
+            (15.8, -80.5, 1641.7, 6.8, 40, 23.9),
             (16.7, -82.7, 1632.1, 7.5, 41.1, 23.1),
             (16.3, -83.7, 1622.8, 7.8, 41.8, 22.4),
             (15.5, -83.2, 1614, 8.1, 42.3, 21.8),
@@ -3459,12 +3003,12 @@ FRONT: Final[dict[str, Drawn]] = {
         ],
     ),
     "B2": Drawn(
-        root=[(-1, -42, 1690, 2.4, -9.8, 12)],
+        root=[(-1, -42, 1690, 0.6, -9.8, 12)],
         tz=1563.5,
         rows=[
-            (0, -54.1, 1687, 3.1, -9.8, 12),
-            (-11.7, -64.5, 1673.4, 3.4, -18.6, 12.9),
-            (-16.8, -70.5, 1662.5, 3.9, -25.5, 13.3),
+            (0, -54.1, 1687, 1.2, -9.8, 12),
+            (-11.7, -64.5, 1673.4, 2.2, -18.6, 12.9),
+            (-16.8, -70.5, 1662.5, 3.4, -25.5, 13.3),
             (-18.8, -74.7, 1651.9, 4.5, -31.4, 13.7),
             (-19, -78, 1641.9, 5.1, -35.6, 13.9),
             (-18, -80.2, 1632.4, 5.6, -37.8, 14),
@@ -3584,8 +3128,8 @@ FRONT: Final[dict[str, Drawn]] = {
         rows=[
             (-1.4, -42.5, 1696.8, 6.9, -9, 10),
             (-31.7, -47.2, 1688.6, 8.7, 5, 14.4),
-            (-49.2, -43.4, 1672.2, 8.8, 6.6, 17.4),
-            (-59.4, -40.8, 1653.3, 7.7, -3.7, 20),
+            (-49.2, -43.4, 1672.2, 8.2, 6.6, 17.4),
+            (-59.4, -40.8, 1653.3, 7.3, -3.7, 20),
             (-64, -40.4, 1633.6, 7.9, -8.4, 20),
             (-68.8, -38.6, 1615.3, 9.8, -16.3, 20),
             (-71.7, -36.1, 1597.8, 11.7, -16.4, 20),
@@ -3632,11 +3176,11 @@ FRONT: Final[dict[str, Drawn]] = {
         rows=[
             (-2, -34, 1691, 4.8, 29.1, 8),
             (27.8, -35, 1692.4, 4.4, 12.6, 9.8),
-            (45.1, -32.3, 1681.1, 5.5, 5.5, 10.9),
-            (55.1, -28.5, 1665.2, 6.5, 4.3, 12),
-            (62, -25.8, 1649.1, 7.3, 5.6, 12.5),
-            (66.9, -24.3, 1633.4, 8, 8, 12.9),
-            (70.2, -23.8, 1618.1, 8.8, 9.8, 13.4),
+            (45.1, -28.8, 1682.1, 6.5, 5.5, 10.9),
+            (56.1, -22.4, 1666.2, 8.2, 4.3, 12),
+            (63.0, -19.2, 1649.6, 8.7, 5.6, 12.5),
+            (67.5, -20.4, 1633.4, 8.8, 8, 12.9),
+            (70.2, -23.2, 1618.1, 9.0, 9.8, 13.4),
             (72.2, -23.2, 1603.2, 10.3, 10.1, 13.8),
             (72.8, -22.4, 1588.9, 12.2, 10.4, 14.2),
             (71.3, -22, 1575, 12.8, 14.1, 14.6),
@@ -3683,9 +3227,9 @@ FRONT: Final[dict[str, Drawn]] = {
         rows=[
             (1.4, -43, 1695.9, 6.2, 12.4, 10),
             (28.4, -48.5, 1690.4, 7.8, 1.6, 13.7),
-            (42.2, -51.5, 1675.5, 10.9, 0.3, 16.3),
-            (51.6, -51, 1659.5, 12.5, 3, 18.2),
-            (57.2, -48.6, 1643.4, 11.8, -0.6, 19.3),
+            (41.5, -51.9, 1675.5, 10.0, 0.3, 16.3),
+            (50.8, -51.6, 1659.5, 11.5, 3, 18.2),
+            (56.7, -49.0, 1643.4, 11.2, -0.6, 19.3),
             (60.9, -47.2, 1627.8, 10.9, -2.4, 20.2),
             (63.3, -46.2, 1612.6, 10, -6.2, 21.1),
             (64, -44.7, 1598, 8.9, -12.9, 22),
@@ -3699,8 +3243,9 @@ FRONT: Final[dict[str, Drawn]] = {
     "L1e": Drawn(
         th=0.8,
         rows=[
-            (66, -24, 1640, 1, 0, 10),
-            (78.8, -32.2, 1613.3, 1.3, 0.4, 10),
+            (69.3, -29.8, 1633.5, 0.1, 0, 10),
+            (75.4, -31.6, 1620.5, 0.9, 0.2, 10),
+            (78.6, -33.2, 1609.3, 1.3, 0.4, 10),
             (78.2, -36.4, 1589.1, 1.4, 0.6, 10),
             (73.1, -38.7, 1567.5, 1.3, 0.6, 10),
             (69.8, -39.9, 1547.4, 0.9, 0.6, 10),
@@ -3961,7 +3506,6 @@ def band(
     tt = np.linspace(0, 1, 25)
     w = np.interp(tt, t, rows[:, 3]) * 0.001
     hs = (np.full(25, float(h)) if isinstance(h, (int, float)) else along(tt, h)) * 0.001
-    c = 0.62 if bag.replace("_f", "") in LONG else 0.85
     i = np.where(np.isfinite(rows[:, 4]))[0]
     if len(i):
         turned: F64 = t[i]
@@ -3981,7 +3525,7 @@ def band(
         bag=bag,
         p=ps,
         w=list(zip(tt, w)),
-        h=list(zip(tt, np.minimum(hs / (c * np.maximum(w, 0.0006)), 1.0))),
+        h=list(zip(tt, np.minimum(hs / (0.85 * np.maximum(w, 0.0006)), 1.0))),
         sec=sec,
         n=n,
         style=replace(style, facing=style.facing or right_n, k=3.0),
@@ -4007,10 +3551,10 @@ LOOP: Final[list[tuple[float, float, float, float, float]]] = [
     (0.0975, 0.0415, 1.5905, 3.0, 19),
     (0.1015, 0.0485, 1.5780, 2.9, 22),
     (0.1045, 0.0548, 1.5655, 3.0, 24),
-    (0.1058, 0.0578, 1.5535, 3.1, 24),
-    (0.1044, 0.0566, 1.5430, 3.0, 20),
-    (0.1008, 0.0520, 1.5345, 2.3, 12),
-    (0.0965, 0.0462, 1.5290, 0.0, 5),
+    (0.1064, 0.0578, 1.5535, 2.8, 24),
+    (0.1066, 0.0564, 1.5420, 2.2, 20),
+    (0.1058, 0.0528, 1.5315, 1.3, 14),
+    (0.1040, 0.0470, 1.5225, 0.0, 8),
 ]
 
 def loop_start() -> Station:
@@ -4314,215 +3858,422 @@ def side(b: Build) -> None:
     path = np.array([loop_start()[:3], *(q[:3] for q in LOOP)]) * [-1, 1, 1]
     b.chain("hair_x1", dense(path, 7), 7, replace(FRA, stiff=0.12, radius=0.006), "hair_stray")
 
-# locks in front of the shoulders, read off the design sheet: from behind the ear past the collar, then in a wide bow
-# outwards over cape and sleeve and back to the waist. Broad at the chest, the ends part into several points.
-# Three strands: a main one, a second one on its outer side that parts from it below the chest, and a thin one that
-# leaves the outer border at the neck, swings clear and slips under the main one again (4th number: half width in
-# millimetres); smaller ones peel off below
-FALLS: Final[dict[str, list[Point]]] = {
-    "R1": [
-        (0.0655, 0.049, 1.574),
-        (0.0640, 0.040, 1.550),
-        (0.0590, 0.019, 1.522),
-        (0.0572, 0.003, 1.496),
-        (0.0592, -0.012, 1.470),
-        (0.0640, -0.0300, 1.444),
-        (0.0710, -0.0420, 1.418),
-        (0.0800, -0.0520, 1.393),
-        (0.0905, -0.0610, 1.366),
-        (0.1005, -0.0665, 1.339),
-        (0.1080, -0.0700, 1.310),
-        (0.1120, -0.0715, 1.280),
-        (0.1118, -0.0725, 1.250),
-        (0.1070, -0.0740, 1.220),
-        (0.0985, -0.0760, 1.192),
-        (0.0880, -0.0790, 1.166),
-        (0.0785, -0.0820, 1.148),
+# The long locks in front of the shoulders: on each side a wide thin sheet and a slimmer one that lies half under its
+# outer border. FALL, rows root .. tip: outwards, back, up in metres, half width in millimetres, where the face looks:
+# degrees from straight ahead to her side, degrees upwards (on the slope of the shoulder it lies on the cape)
+FALL: Final[dict[str, list[tuple[float, float, float, float, float, float]]]] = {
+    "L": [
+        (0.0750, 0.0530, 1.585, 4.0, 88, 0),
+        (0.0685, 0.0490, 1.556, 8.0, 74, 0),
+        (0.0640, 0.0410, 1.530, 10.8, 62, 0),
+        (0.0622, 0.0310, 1.505, 12.5, 54, 3),
+        (0.0630, 0.0185, 1.482, 13.3, 49, 7),
+        (0.0657, 0.0043, 1.463, 14.0, 45, 14),
+        (0.0703, -0.0130, 1.443, 14.8, 41, 23),
+        (0.0752, -0.0318, 1.420, 15.6, 38, 26),
+        (0.0829, -0.0512, 1.395, 16.8, 37, 24),
+        (0.0903, -0.0618, 1.367, 18.3, 38, 16),
+        (0.0990, -0.0693, 1.339, 20.2, 43, 9),
+        (0.1077, -0.0737, 1.310, 22.0, 50, 4),
+        (0.1103, -0.0748, 1.280, 22.0, 53, 0),
+        (0.1090, -0.0765, 1.250, 21.5, 47, -4),
+        (0.1035, -0.0775, 1.220, 20.0, 38, -6),
+        (0.0945, -0.0770, 1.192, 18.0, 21, -6),
+        (0.0860, -0.0805, 1.167, 15.0, 13, -4),
+        (0.0800, -0.0880, 1.146, 12.0, 10, 0),
     ],
-    "R2": [
-        (0.0668, 0.052, 1.572),
-        (0.0650, 0.043, 1.548),
-        (0.0608, 0.0225, 1.518),
-        (0.0602, 0.0050, 1.490),
-        (0.0635, -0.0100, 1.464),
-        (0.0700, -0.0265, 1.438),
-        (0.0790, -0.0385, 1.411),
-        (0.0900, -0.0485, 1.383),
-        (0.1015, -0.0565, 1.353),
-        (0.1120, -0.0615, 1.322),
-        (0.1195, -0.0640, 1.290),
-        (0.1232, -0.0650, 1.257),
-        (0.1222, -0.0660, 1.226),
-        (0.1165, -0.0680, 1.197),
-        (0.1070, -0.0705, 1.172),
-        (0.0960, -0.0730, 1.153),
+    "R": [
+        (0.0740, 0.0525, 1.584, 4.0, 88, 0),
+        (0.0675, 0.0485, 1.554, 8.0, 73, 0),
+        (0.0632, 0.0405, 1.527, 10.8, 60, 0),
+        (0.0620, 0.0295, 1.502, 12.4, 52, 3),
+        (0.0635, 0.0160, 1.478, 13.3, 47, 8),
+        (0.0673, 0.0019, 1.459, 14.0, 43, 16),
+        (0.0723, -0.0161, 1.438, 14.9, 39, 24),
+        (0.0771, -0.0360, 1.414, 15.8, 36, 26),
+        (0.0853, -0.0546, 1.388, 17.2, 36, 23),
+        (0.0937, -0.0647, 1.359, 18.9, 39, 14),
+        (0.1035, -0.0721, 1.329, 21.0, 45, 7),
+        (0.1128, -0.0768, 1.300, 22.5, 52, 2),
+        (0.1140, -0.0771, 1.268, 22.5, 54, 0),
+        (0.1112, -0.0775, 1.237, 21.5, 47, -4),
+        (0.1050, -0.0780, 1.207, 20.0, 37, -6),
+        (0.0955, -0.0780, 1.180, 18.0, 21, -6),
+        (0.0865, -0.0825, 1.157, 15.0, 12, -4),
+        (0.0785, -0.0905, 1.138, 12.0, 9, 0),
     ],
+}
+
+@final
+class Beside(NamedTuple):
+    """a row of a lock that is drawn beside another one"""
+
+    t: float  # share of the length of the other one
+    aside: float  # outwards from its middle, millimetres
+    off: float  # off its surface
+    w: float  # half width
+
+BESIDE: Final[dict[str, list[Beside]]] = {
+    "L": [
+        Beside(0.0, 2.0, -2.0, 3.0),
+        Beside(0.1, 4.0, -3.0, 4.5),
+        Beside(0.2, 7.5, -3.2, 6.0),
+        Beside(0.3, 9.5, -3.4, 7.0),
+        Beside(0.4, 11.0, -3.6, 8.0),
+        Beside(0.5, 13.8, -4.3, 9.3),
+        Beside(0.589, 17.8, -4.0, 10.3),
+        Beside(0.679, 21.5, -2.6, 11.0),
+        Beside(0.769, 24.0, -6.0, 10.5),
+        Beside(0.849, 25.0, -6.0, 9.0),
+        Beside(0.92, 23.5, -5.0, 6.5),
+        Beside(0.98, 20.0, -4.0, 4.0),
+    ],
+    "R": [
+        Beside(0.0, 2.0, -2.0, 3.0),
+        Beside(0.1, 4.0, -3.0, 4.5),
+        Beside(0.2, 7.5, -3.2, 6.0),
+        Beside(0.3, 9.8, -3.4, 7.0),
+        Beside(0.4, 11.5, -3.6, 8.0),
+        Beside(0.5, 14.2, -4.2, 9.3),
+        Beside(0.579, 17.2, -4.4, 10.3),
+        Beside(0.659, 20.5, -2.6, 11.0),
+        Beside(0.739, 23.0, -6.0, 10.5),
+        Beside(0.82, 24.5, -6.0, 9.0),
+        Beside(0.9, 23.5, -5.0, 6.5),
+        Beside(0.96, 21.0, -4.0, 4.0),
+    ],
+}
+# slim strands of their own beside them: they leave a border, swing clear and come back
+LOOSE: Final[dict[str, list[list[Beside]]]] = {
+    "L": [
+        [
+            Beside(0.398, 12.0, -3.0, 0.4),
+            Beside(0.478, 18.5, -2.0, 1.5),
+            Beside(0.558, 26.5, 2.0, 2.1),
+            Beside(0.649, 31.0, 6.0, 2.4),
+            Beside(0.739, 33.5, 8.5, 2.4),
+            Beside(0.819, 33.0, 9.0, 2.0),
+            Beside(0.89, 28.0, 7.0, 1.4),
+            Beside(0.945, 19.0, 5.0, 0.7),
+            Beside(0.98, 9.0, 4.0, 0.0),
+        ],
+        [
+            Beside(0.498, -13.0, -1.0, 0.4),
+            Beside(0.579, -18.5, 0.5, 1.4),
+            Beside(0.669, -23.0, 3.0, 2.0),
+            Beside(0.759, -23.0, 5.0, 2.0),
+            Beside(0.839, -19.0, 5.0, 1.5),
+            Beside(0.91, -20.0, 4.0, 0.8),
+            Beside(0.955, -26.0, 4.0, 0.0),
+        ],
+    ],
+    "R": [
+        [
+            Beside(0.459, 12.0, -3.0, 0.4),
+            Beside(0.539, 20.0, -2.0, 1.6),
+            Beside(0.619, 29.0, 0.0, 2.3),
+            Beside(0.709, 36.0, 1.5, 2.6),
+            Beside(0.799, 39.0, 1.0, 2.5),
+            Beside(0.88, 35.0, 0.0, 2.0),
+            Beside(0.94, 26.0, -1.0, 1.3),
+            Beside(0.975, 16.0, 0.0, 0.6),
+            Beside(1.0, 6.0, 1.0, 0.0),
+        ],
+    ],
+}
+# What follows is written outwards: + is away from her middle, and the inner one of the branches comes first, see
+# mirrored(). The crests of each sheet
+CRESTS: Final[dict[str, list[Ridge]]] = {
     "L1": [
-        (0.078, 0.055, 1.58),
-        (0.0735, 0.049, 1.549),
-        (0.0662, 0.0315, 1.516),
-        (0.0640, 0.0110, 1.486),
-        (0.0655, -0.0130, 1.460),
-        (0.0695, -0.0310, 1.436),
-        (0.0765, -0.0430, 1.411),
-        (0.0855, -0.0535, 1.386),
-        (0.0955, -0.0615, 1.361),
-        (0.1050, -0.0670, 1.334),
-        (0.1120, -0.0700, 1.306),
-        (0.1155, -0.0715, 1.277),
-        (0.1150, -0.0725, 1.248),
-        (0.1098, -0.0740, 1.219),
-        (0.1010, -0.0760, 1.192),
-        (0.0898, -0.0790, 1.169),
-        (0.0800, -0.0815, 1.153),
+        Ridge(
+            x=[(0, -0.1), (0.3, 0.35), (0.55, 0.1), (0.8, -0.4)],
+            h=[(0, 0), (0.12, 0.001), (0.3, 0.0030), (0.6, 0.0058), (1, 0.004)],
+            r=(0.75, 0.6),
+        ),
+        Ridge(
+            x=[(0, 0.5), (0.35, -0.55), (0.6, -0.65), (0.85, 0.3)],
+            h=[(0.25, 0), (0.45, 0.0034), (0.8, 0.0040)],
+            r=(0.4, 0.5),
+        ),
     ],
     "L2": [
-        (0.080, 0.0565, 1.582),
-        (0.0758, 0.0505, 1.548),
-        (0.0692, 0.0330, 1.514),
-        (0.0680, 0.0130, 1.483),
-        (0.0705, -0.0085, 1.458),
-        (0.0765, -0.0255, 1.434),
-        (0.0855, -0.0375, 1.408),
-        (0.0960, -0.0485, 1.381),
-        (0.1072, -0.0565, 1.352),
-        (0.1178, -0.0615, 1.322),
-        (0.1252, -0.0640, 1.290),
-        (0.1285, -0.0650, 1.258),
-        (0.1270, -0.0660, 1.228),
-        (0.1205, -0.0680, 1.200),
-        (0.1100, -0.0705, 1.178),
-        (0.0985, -0.0730, 1.160),
+        Ridge(
+            x=[(0, 0), (0.5, 0.3), (1, -0.2)],
+            h=[(0, 0), (0.2, 0.0006), (0.45, 0.0010), (0.7, 0.0024), (1, 0.001)],
+            r=(0.8, 0.7),
+        ),
+    ],
+    "R1": [
+        Ridge(
+            x=[(0, 0.2), (0.28, -0.25), (0.5, -0.45), (0.8, 0.1)],
+            h=[(0, 0), (0.12, 0.001), (0.3, 0.0030), (0.6, 0.0058), (1, 0.004)],
+            r=(0.6, 0.8),
+        ),
+        Ridge(
+            x=[(0.2, 0.7), (0.45, 0.35), (0.7, 0.6)],
+            h=[(0.22, 0), (0.42, 0.0032), (0.8, 0.0038)],
+            r=(0.5, 0.35),
+        ),
+    ],
+    "R2": [
+        Ridge(
+            x=[(0, 0.2), (0.5, -0.2), (1, 0.2)],
+            h=[(0, 0), (0.2, 0.0006), (0.45, 0.0010), (0.7, 0.0024), (1, 0.001)],
+            r=(0.8, 0.7),
+        ),
     ],
 }
-SLIPS: Final[dict[str, list[tuple[float, float, float, float]]]] = {
-    "R3": [
-        (0.0580, 0.012, 1.505, 0.3),
-        (0.0632, 0.001, 1.482, 1.1),
-        (0.0705, -0.0120, 1.459, 1.2),
-        (0.0775, -0.0235, 1.434, 1.2),
-        (0.0850, -0.0375, 1.408, 1.1),
-        (0.0915, -0.0505, 1.382, 0.8),
-        (0.0950, -0.0590, 1.362, 0),
-    ],
-    "L3": [
-        (0.0650, 0.016, 1.497, 0.3),
-        (0.0712, 0.003, 1.476, 1.1),
-        (0.0785, -0.0095, 1.454, 1.2),
-        (0.0855, -0.0215, 1.430, 1.2),
-        (0.0925, -0.0375, 1.405, 1.1),
-        (0.0978, -0.0500, 1.380, 0.8),
-        (0.1010, -0.0580, 1.360, 0),
-    ],
+# half width of an end that keeps it longer
+FULL: Final[Table] = [(0, 1), (0.25, 1.10), (0.55, 0.98), (0.78, 0.62), (0.92, 0.25), (1, 0)]
+PARTS: Final[dict[str, Fork]] = {
+    # her left: the outer third leaves first and swings clear, the rest parts at the waist
+    "L1": Fork(
+        at=[0.32],
+        to=[
+            Branch(
+                length=1.02,
+                fork=Fork(
+                    at=[-0.30],
+                    to=[
+                        Branch(
+                            length=0.64,
+                            z=[(0, 0), (1, 0.006)],
+                            bow=0.46,
+                            yaw=[(0, 0), (0.4, 6), (0.75, -25), (1, -85)],
+                            twist=[(0, 0), (1, 20)],
+                        ),
+                        Branch(
+                            length=1.0,
+                            bow=0.46,
+                            yaw=[(0, 0), (0.45, 12), (0.75, -8), (1, -62)],
+                            pitch=[(0, 0), (0.5, 4), (1, -10)],
+                            twist=[(0, 0), (1, -25)],
+                        ),
+                    ],
+                    t=0.34,
+                ),
+            ),
+            Branch(
+                length=0.84,
+                x=[(0, 0), (0.6, 0.006), (1, 0.004)],
+                z=[(0, 0), (0.4, 0.002), (1, -0.012)],
+                bow=0.46,
+                yaw=[(0, 0), (0.35, 14), (0.7, 0), (1, -40)],
+                pitch=[(0, 0), (0.4, 4), (0.75, -26), (1, -70)],
+                twist=[(0, 0), (1, 25)],
+            ),
+        ],
+        t=0.6187,
+    ),
+    "L2": Fork(
+        at=[0.1],
+        to=[
+            Branch(
+                length=0.72,
+                z=[(0, 0), (1, -0.014)],
+                w=FULL,
+                bow=0.46,
+                yaw=[(0, 0), (1, -12)],
+                pitch=[(0, 0), (0.4, 0), (1, -60)],
+            ),
+            Branch(
+                length=1.0,
+                x=[(0, 0), (0.5, 0.004), (1, 0.002)],
+                z=[(0, 0), (0.4, 0), (1, -0.010)],
+                w=FULL,
+                bow=0.46,
+                yaw=[(0, 0), (0.4, 14), (0.7, 0), (1, -70)],
+                pitch=[(0, 0), (0.5, 0), (1, -40)],
+                twist=[(0, 0), (1, 25)],
+            ),
+        ],
+        t=0.6763,
+    ),
+    # her right: a slim one leaves on the inside, the broad rest parts low down
+    "R1": Fork(
+        at=[-0.38],
+        to=[
+            Branch(
+                length=0.68,
+                x=[(0, 0), (0.6, -0.003), (1, -0.002)],
+                z=[(0, 0), (0.6, 0.006), (1, 0.008)],
+                bow=0.46,
+                yaw=[(0, 0), (0.4, 8), (0.75, -20), (1, -80)],
+                twist=[(0, 0), (1, 20)],
+            ),
+            Branch(
+                length=1.04,
+                fork=Fork(
+                    at=[0.25],
+                    to=[
+                        Branch(
+                            length=1.0,
+                            z=[(0, 0), (1, 0.003)],
+                            bow=0.46,
+                            yaw=[(0, 0), (0.4, 10), (0.7, -8), (1, -68)],
+                            twist=[(0, 0), (1, 20)],
+                        ),
+                        Branch(
+                            length=0.76,
+                            x=[(0, 0), (0.6, 0.005), (1, 0.004)],
+                            bow=0.46,
+                            yaw=[(0, 0), (0.4, 16), (1, -25)],
+                            z=[(0, 0), (0.4, 0), (1, -0.012)],
+                            pitch=[(0, 0), (0.4, 0), (1, -68)],
+                        ),
+                    ],
+                    t=0.42,
+                ),
+            ),
+        ],
+        t=0.599,
+    ),
+    "R2": Fork(
+        at=[-0.15],
+        to=[
+            Branch(
+                length=1.0,
+                z=[(0, 0), (0.4, 0), (1, -0.016)],
+                w=FULL,
+                bow=0.46,
+                yaw=[(0, 0), (0.5, 10), (1, -35)],
+                pitch=[(0, 0), (0.5, -4), (1, -55)],
+                twist=[(0, 0), (1, 20)],
+            ),
+            Branch(
+                length=0.76,
+                x=[(0, 0), (0.6, 0.004), (1, 0.002)],
+                w=FULL,
+                bow=0.46,
+                yaw=[(0, 0), (0.4, 13), (0.7, -4), (1, -75)],
+                pitch=[(0, 0), (0.5, 10), (1, 0)],
+            ),
+        ],
+        t=0.6363,
+    ),
 }
-W1: Final[Table] = [
-    (0, 0.0040),
-    (0.05, 0.0085),
-    (0.11, 0.0108),
-    (0.19, 0.0110),
-    (0.28, 0.0112),
-    (0.38, 0.0116),
-    (0.50, 0.0114),
-    (0.62, 0.0100),
-    (0.74, 0.0076),
-    (0.86, 0.0044),
-    (0.95, 0.0017),
-    (1, 0),
-]
-W2: Final[Table] = [
-    (0, 0.0030),
-    (0.10, 0.0066),
-    (0.22, 0.0080),
-    (0.36, 0.0092),
-    (0.50, 0.0094),
-    (0.64, 0.0082),
-    (0.78, 0.0058),
-    (0.90, 0.0028),
-    (1, 0),
-]
+
+def _negated(q: Profile) -> Profile:
+    return 0.0 - q if isinstance(q, (int, float)) else [(t, -x) for t, x in q]
+
+def mirrored(q: Ridge) -> Ridge:
+    return replace(q, x=_negated(q.x), r=(q.r[1], q.r[0]))
+
+def mirrored_fork(q: Fork) -> Fork:
+    """a table that is written outwards in the coordinates of hairsheet, whose sideways direction is + towards her right
+    on both sides of her: on her left everything changes sides"""
+    return replace(
+        q,
+        at=[-x for x in reversed(q.at)],
+        to=[
+            replace(
+                k,
+                x=_negated(k.x),
+                yaw=_negated(k.yaw),
+                twist=_negated(k.twist),
+                ridges=[mirrored(r) for r in k.ridges],
+                fork=mirrored_fork(k.fork) if k.fork else None,
+            )
+            for k in reversed(q.to)
+        ],
+    )
 
 def shoulder(b: Build, s: int, sd: str) -> None:
-    """the locks FALLS and SLIPS of one side and the smaller ones that leave them"""
+    """the locks in front of one shoulder, read off the design sheet: from behind the ear past neck and collar on to the
+    cape, in a wide bow outwards over the sleeve and back to the waist, where they part into points"""
+    rows = np.array(FALL[sd], float)
+    course = rows[:, :3] * [s, 1, 1]
+    a, e = np.radians(rows[:, 4]), np.radians(rows[:, 5])
+    fs = np.stack([s * np.sin(a) * np.cos(e), -np.cos(a) * np.cos(e), np.sin(e)], 1)
+    one, two = f"hair_s{sd}1", f"hair_s{sd}2"
 
-    def look(ps: F64) -> F64:
-        a = np.radians(np.interp(ps[:, 2], [1.40, 1.44, 1.47, 1.50, 1.54], [72, 62, 48, 34, 12]))
-        return np.stack([s * np.cos(a), -np.sin(a), 0 * a], 1)
+    def look(rs: F64) -> F64:
+        return unit(read(-rs[:, 2], -course[:, 2], fs))
 
-    main = f"hair_s{sd}"
-    second: Profile = [(0, 0.40), (0.3, 0.12), (1, 0.05)]
-    for k, hw, h, n, tone in (
-        ("2", W2, [(0, 0.24), (0.3, 0.30), (1, 0.45)], 84, second),
-        ("1", W1, [(0, 0.20), (0.2, 0.22), (0.5, 0.32), (1, 0.45)], 92, 0.0),
-    ):
-        _ = b.main(
-            name=main + k,
-            p=np.array(FALLS[sd + k]) * np.array([s, 1, 1]),
-            hw=hw,
-            swing=SIDE,
-            nodes=9,
+    def beside(rows: Sequence[Beside]) -> tuple[F64, F64, F64]:
+        """shares of the length of the first lock, points, half widths in metres"""
+        t, aside, off, w = np.array(rows, float).T
+        c, _tn, sides, n = b.at(one, t)
+        return t, c - s * sides * (aside * 0.001)[:, None] + n * (off * 0.001)[:, None], w * 0.001
+
+    def path(name: str, p: F64) -> None:
+        b.paths[name] = Strand(line=dense(p), length=plen(p), facing=look, rigid=(1.52, 1.565))
+
+    path(one, course)
+    _, beyond, w2 = beside(BESIDE[sd])
+    path(two, beyond)
+    fall(
+        b=b,
+        name=two,
+        s=s,
+        p=beyond,
+        w=w2,
+        nt=13,
+        n=96,
+        bow=[(0, 0), (0.45, 0), (0.7, 0.0012), (1, 0.0012)],
+        k=[(0, 14), (0.35, 12), (0.6, 8), (1, 5)],
+        tone=[(0, 0.40), (0.3, 0.12), (1, 0.05)],
+    )
+    fall(
+        b=b,
+        name=one,
+        s=s,
+        p=course,
+        w=rows[:, 3] * 0.001,
+        nt=21,
+        n=120,
+        bow=[(0, 0), (0.3, 0.0020), (1, 0.0020)],
+        k=[(0, 14), (0.35, 12), (0.6, 7), (1, 5)],
+        tone=0.0,
+    )
+    for q in LOOSE[sd]:
+        t, p, w = beside(q)
+        _ = b.lock(
             bag="front",
-            group="hair_side",
-            t0z=1.57,
-            rigid=(1.52, 1.565),
-            n=n,
-            sec="leaf",
-            h=h,
-            facing=look,
-            tone=tone,
-            under=0.45,
-            tw_tip=0.07,
-            melt=(0.0, 0.02),
-            wob=0.02,
+            p=p,
+            w=list(zip((t - t[0]) / (t[-1] - t[0]), w)),
+            h=0.60,
+            sec="thin",
+            n=44,
+            style=Style(
+                chains=two if q[2].aside > 0 else one,
+                facing=look,
+                twist=[(0, 0), (1, s * 0.5)],
+                span=(float(t[0]), 1.0),
+                line=0.7,
+                under=0.3,
+                tw_root=0.2,
+            ),
         )
-    band(
+
+def fall(b: Build, name: str, s: int, p: F64, w: F64, nt: int, n: int, bow: Table, k: Table, tone: Profile) -> None:
+    """a lock in front of the shoulder along the path that is registered as `name`; it owns the chain of that name. w:
+    half width at each point of p"""
+    q = b.paths[name]
+    d = q.line
+    top = float(np.argmin(np.abs(d[:, 2] - 1.57))) / (len(d) - 1)
+    b.chain(name, p, 9, SIDE, "hair_side", top)
+    t = np.array([int(((d - x) ** 2).sum(1).argmin()) for x in p]) / (len(d) - 1)
+    which = name[-2:]
+    _ = sheet(
         b=b,
         bag="front",
-        qs=[Station(*q) for q in SLIPS[sd + "3"]],
-        h=1.6,
-        sec="thin",
-        n=34,
-        side=s,
-        z0=9.0,
-        style=Style(
-            facing=look,
-            chains=[(main + "1", 0.5), (main + "2", 0.5)],
-            rigid=(1.52, 1.565),
-            span=(0.35, 0.6),
-            line=0.8,
-            melt=(0.0, 0.0),
-            tone=[(0, 0.4), (0.2, 0), (0.8, 0), (1, 0.4)],
-            under=0.4,
-        ),
+        name=name,
+        p=p,
+        w=list(zip(t, w)),
+        fork=mirrored_fork(PARTS[which]) if s > 0 else PARTS[which],
+        ridges=[mirrored(r) for r in CRESTS[which]] if s > 0 else CRESTS[which],
+        rigid=(1.52, 1.565),
+        nt=nt,
+        n=n,
+        bow=bow,
+        k=k,
+        tone=tone,
+        under=0.45,
+        valley=0.2,
+        facing=q.facing,
+        melt=0.0,
     )
-    # below the chest the locks come apart: two smaller locks and hair-thin strands, bowed like the big ones, every
-    # tip at its own height and turned to the waist (o > 0: outwards)
-    for i, (k, o0, o1, d1, a_, e_, w, cu, bg, tn) in enumerate(
-        [
-            ("2", 0.0030, 0.0150, 0.0030, 0.40, 0.95, 0.0050, 0.070, "front", 0.06),
-            ("1", -0.0030, -0.0125, 0.0030, 0.42, 0.90, 0.0054, 0.015, "front", 0.16),
-            ("1", 0.0020, 0.0040, 0.0050, 0.50, 0.96, 0.0044, -0.020, "front", 0.0),
-            ("2", 0.0060, 0.0270, 0.0020, 0.33, 0.98, 0.0021, 0.120, "stray", 0.0),
-            ("1", -0.0060, -0.0220, 0.0030, 0.38, 0.84, 0.0020, 0.030, "stray", 0.0),
-            ("2", 0.0040, 0.0200, 0.0070, 0.46, 0.95, 0.0018, 0.050, "stray", 0.0),
-        ]
-    ):
-        _ = b.peel(
-            name=main + k,
-            x0=-s * o0,
-            x1=-s * o1,
-            d0=0.0010,
-            d1=d1,
-            a=a_,
-            b=e_,
-            w=w,
-            seed=700 + i + (50 if s < 0 else 0),
-            bag=bg,
-            curl=s * cu,
-            tone=tn,
-            under=0.3,
-            wave=0.0022,
-            pw=1.4,
-        )
 
 def tight(b: Build) -> None:
     """hair that is swept from the temple under the flower (her left), and the small braid"""
@@ -4543,7 +4294,6 @@ def tight(b: Build) -> None:
             (0.084, 0.046, 1.645, -0.019),
         ]
     )
-    b.paths["tight"] = Strand(line=dense(tg), length=plen(tg), facing=hull_n, width=0.0175)
     b.named["tT0"] = b.lock(
         bag="tight",
         p=tg,
