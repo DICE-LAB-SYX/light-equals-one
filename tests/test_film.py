@@ -31,6 +31,7 @@ from tests.evidence import (
     cuts,
     flashes,
     formulas,
+    glyph_shape,
     han,
     landing,
     letters,
@@ -541,19 +542,19 @@ def test_seven_glyphs_on_seven_downbeats() -> None:
     big = [t for t in letters().lines if t.size > 600 and 2360 <= t.first <= 2678]
     if sight().n < 2679:
         raise Missing("the film ends inside the montage")
-    seen: list[bool] = []
-    for t in big:  # is there more of the glyph's own colour in its place than a moment later or before?
-        at = np.clip(np.array(t.box) / (letters().w / 96), 0, (96, 54, 96, 54)).round()
-        x0, y0, x1, y1 = (int(v) for v in at)
-        when = [min(t.first + 4, FRAMES - 1), min(t.last + 4, FRAMES - 1), t.first - 4]
-        spot = sight().rgb[when, y0 : max(y1, y0 + 2), x0 : max(x1, x0 + 2)].astype("f4")
-        now, later, before = (np.sqrt(((spot - np.array(t.color, "f4")) ** 2).sum(-1)) < 70).mean((1, 2))
-        seen.append(bool(now > 0.12 and now > min(later, before) + 0.06))
+    seen: list[float] = []
+    for t in big:  # its own colour fills its shape, as far as she leaves it free, and not the place around it
+        shape = glyph_shape(t.first + 4)
+        x0, y0, x1, y1 = (round(v / (letters().w / shape.shape[1])) for v in t.box)
+        box = np.s_[max(y0 - 2, 0) : y1 + 2, max(x0 - 2, 0) : x1 + 2]
+        off = sight().rgb[t.first + 4].astype("f4") - np.array(t.color, "f4")
+        near = np.sqrt((off**2).sum(-1)) < 70
+        seen.append(float(near[shape > 0.9].mean() - near[box][shape[box] < 0.1].mean()))
     word = "".join(t.text for t in big)
-    note(word, "at", [t.first for t in big], f"· seen on the picture: {sum(seen)}")
+    note(word, "at", [t.first for t in big], "· more of its colour inside than beside it:", [round(q, 2) for q in seen])
     assert word == "作品第5.6号"
     assert all(abs(t.first - bar(53 + i)) <= 1 for i, t in enumerate(big))
-    assert sum(seen) >= 6
+    assert min(seen) > 0.35  # another glyph in its place stays below 0.25
 
 def test_petal_lands_on_frame_2769() -> None:
     """一片花瓣飘落，在第 2769 帧停住。

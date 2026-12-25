@@ -518,6 +518,16 @@ def letters() -> Letters:
 
     return kept("letters", digest(*[p.name for p in dep], *dep), make)
 
+def glyph_shape(f: int) -> F32:
+    """how much of every pixel of the smallest picture (Sight.rgb) the giant glyph behind her covers in frame f"""
+    from comp import script_text
+
+    behind = script_text.overlay(f)[1]
+    if behind is None:
+        raise Missing(f"there is no lettering behind her in frame {f}")
+    h, w = sight().rgb.shape[1:3]
+    return np.asarray(cv2.resize(behind[..., 3], (w, h), interpolation=cv2.INTER_AREA) / 255, "f4")
+
 def _replayed(n: int) -> list[Replay]:
     """run the lettering in n processes at once"""
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
