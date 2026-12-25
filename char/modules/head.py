@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import pairwise
 import math
 from typing import TYPE_CHECKING, Final, NamedTuple, final
 
@@ -8,12 +9,13 @@ from char.lib import face, facedraw, toon
 from char.lib.facedraw import Place
 from char.lib.rig import smooth_path
 from char.modules import lashes
-from common.bl import find, layer, mesh, put, setup, tree
-from common.kinds import F64
+from common.bl import fill, find, layer, mesh, put, setup, tree
+from common.kinds import F64, Bools
 
 import bpy
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.spatial import cKDTree
 
 if TYPE_CHECKING:
     from char.lib.rig import Ctx
@@ -404,6 +406,44 @@ def set_normals(o: bpy.types.Object, normals: F64) -> None:
     n: F64 = normals / (np.linalg.norm(normals, axis=1, keepdims=True) + 1e-12)
     mesh(o).normals_split_custom_set_from_vertices(n.tolist())
 
+def canvas(o: bpy.types.Object, ps: F64) -> None:
+    """where the points lie while she is drawn: rig.drawn_normals moves them there for every render, so the drawing
+    keeps the calm surface it was made for and the solid view shows the polished form"""
+    fill(layer(mesh(o), "flat", "FLOAT_VECTOR", "POINT").data, "vector", np.asarray(ps, np.float32).ravel())
+
+def polish(ps: F64) -> F64:
+    """the face for the solid view, ps rings x points: no crease across the forehead, a rounded bridge and tip of the
+    nose, no fold beside the mouth. Eyes and mouth are only drawn: the field under the eyes stays as it is, the lashes
+    lie on it"""
+    x: F64 = np.abs(ps[..., 0]) * 1000
+    z: F64 = (ps[..., 2] - E) * 1000
+    front = ss(0.0, -0.030, ps[..., 1])
+    eye = ss(1.0, 1.35, np.hypot((x - 38) / 31, z / 11.0))
+    # how far (mm) a place is smoothed
+    fore = 7.0 * ss(20, 34, z) * ss(110, 70, z)
+    brow = 4.0 * ss(9, 16, z) * ss(40, 26, z) * ss(6, 14, x)
+    nose = (1.3 + 1.5 * ss(2.0, 7.0, x)) * ss(22, 14, x) * ss(-40, -34, z) * ss(26, 8, z)
+    mouth = (2.4 + 1.2 * ss(3, 9, x)) * ss(-66, -58, z) * ss(-36, -41, z) * ss(34, 22, x)
+    cheek = 4.0 * ss(-11, -17, z) * ss(-44, -34, z) * ss(9, 18, x) * ss(62, 52, x)
+    r: F64 = np.maximum.reduce([fore, brow, nose, mouth, cheek]) * front * eye
+    ahead, behind = (np.linalg.norm(np.roll(ps, way, 1) - ps, axis=2) for way in (-1, 1))
+    h = 0.5 * (ahead + behind) * 1000
+    v = np.gradient(z, axis=0)
+    y: F64 = ps[..., 1].copy()
+    n = 240
+    a = np.minimum(r**2 / n / np.maximum(h, 0.15) ** 2, 0.24)
+    b = np.minimum(r**2 / n / np.maximum(v, 0.15) ** 2, 0.24)
+    for _ in range(n):
+        d = a * (np.roll(y, 1, 1) + np.roll(y, -1, 1) - 2 * y)
+        d[1:-1] += b[1:-1] * (y[2:] + y[:-2] - 2 * y[1:-1])
+        y += d
+    q = ps.copy()
+    q[..., 1] = y
+    # under the hair the skull steps back, so that it does not look out between two sheets
+    back = 0.0035 * ss(1.585, 1.622, ps[..., 2]) * ss(-0.056, -0.022, ps[..., 1])
+    out = q - np.array([0, 0.020, 1.605])
+    return q - out / np.linalg.norm(out, axis=2, keepdims=True) * back[..., None]
+
 def ghost(o: bpy.types.Object, v: float = 1.0) -> None:
     """_shell 1: shadow rays pass through this mesh (it still receives shadows). .3: solid for everybody except the
     face"""
@@ -473,9 +513,12 @@ def build(ctx: Ctx) -> None:
     h = head_data()
     v = h.points
     front = lashes.Skin(uv=h.uv, normals=h.normals, rings=h.rings, around=h.around, heights=h.levels)
-    o = ctx.mesh("head", v, h.faces, m, "head", h.uv, fine=0, outline=0.0026, thick_w=h.thick, normals="auto")
+    form = polish(h.rings)
+    form = np.concatenate([form.reshape(-1, 3), form[0].mean(0)[None], form[-1].mean(0)[None]])
+    o = ctx.mesh("head", form, h.faces, m, "head", h.uv, fine=0, outline=0.0026, thick_w=h.thick, normals="auto")
     ghost(o)
     set_normals(o, h.normals)
+    canvas(o, v)
     o["face"] = 1
     layer(mesh(o), "inl", "FLOAT", "POINT").data.foreach_set(
         "value",
@@ -573,6 +616,96 @@ def neck(ctx: Ctx) -> None:
         vg.add([int(k)], float(v), "REPLACE")
 
 # ---------------------------------------------------------------- ears
+def curve(p: Sequence[Place], n: int = 400) -> F64:
+    """points on a smooth curve through p, evenly spaced"""
+    ps = np.asarray(p, float)
+    t = _arc(ps)
+    way: F64 = CubicSpline(t, ps)(np.linspace(0, float(t[-1]), n * 4))
+    s = _arc(way)
+    q = np.linspace(0, float(s[-1]), n)
+    return np.stack([np.interp(q, s, way[:, k]) for k in range(ps.shape[1])], 1)
+
+def _arc(ps: F64) -> F64:
+    """how far along a line its points lie"""
+    return np.concatenate([np.zeros(1), np.cumsum(np.linalg.norm(np.diff(ps, axis=0), axis=1))])
+
+@final
+class Fold:
+    """a line on the ear, millimetres in its plane"""
+
+    def __init__(self, p: Sequence[Place], n: int = 500) -> None:
+        self.line: F64 = curve(p, n)
+        self.tree: cKDTree = cKDTree(self.line)
+
+    def __call__(self, p: F64) -> tuple[F64, F64]:
+        """how far places are from the line, and how far along it (0..1) the nearest point of it lies"""
+        d, i = self.tree.query(p)
+        return d, i / (len(self.line) - 1)
+
+# inner fold
+FOLD: Final[Fold] = Fold(
+    [
+        (8.2, 6.6),
+        (11.6, 8.6),
+        (15.4, 8.8),
+        (18.4, 6.2),
+        (19.6, 2.0),
+        (19.0, -2.8),
+        (16.4, -7.6),
+        (12.6, -10.8),
+        (9.2, -12.2),
+    ]
+)
+FORK: Final[Fold] = Fold([(16.6, 8.6), (15.6, 12.0), (13.2, 15.2), (10.6, 16.6)])
+RIM_ROOT: Final[Fold] = Fold([(-1.0, 5.0), (2.6, 2.6), (6.4, 1.6), (10.4, 2.0)])  # the rim runs into the bowl
+BOWL: Final[list[Place]] = [
+    (6.0, 4.6),
+    (10.0, 5.8),
+    (14.2, 5.0),
+    (17.0, 1.4),
+    (17.2, -3.2),
+    (14.2, -8.0),
+    (9.6, -10.8),
+    (6.0, -11.6),
+    (4.6, -9.0),
+    (5.2, -4.0),
+    (5.0, 0.0),
+]
+
+def within(c: F64, p: F64) -> Bools:
+    """inside the closed curve c?"""
+    a, b = c, np.roll(c, -1, 0)
+    y = p[..., 1:2]
+    cut = (a[:, 1] > y) != (b[:, 1] > y)
+    x = a[:, 0] + (y - a[:, 1]) * (b[:, 0] - a[:, 0]) / np.where(b[:, 1] == a[:, 1], 1, b[:, 1] - a[:, 1])
+    return (cut & (p[..., 0:1] < x)).sum(-1) % 2 == 1
+
+def ear_form(p: F64, d: F64) -> F64:
+    """the form of the ear after the drawn one (facedraw.draw_ear): height (mm) over the ear plane. p: places, d:
+    distance from the outline"""
+    x: F64 = p[..., 0]
+    y: F64 = p[..., 1]
+
+    def hump(q: F64, w: float) -> F64:
+        return np.exp(-((q / w) ** 2))
+
+    lobe = ss(-11.5, -17.0, y)  # no rim at the lobe, a soft cushion
+    front = ss(1.5, -1.0, x) * ss(4.0, -4.0, y)
+    rim = 2.7 * hump(d - 2.0, 1.55) * (1 - lobe) * (1 - 0.75 * front)
+    groove = -1.5 * hump(d - 5.0, 1.5) * ss(-13.0, -3.0, y) * (1 - front)
+    h = rim + groove + 1.6 * lobe * hump(d - 5.2, 3.6)
+    f, t = FOLD(p)
+    h = h + 2.3 * hump(f, 1.9) * ss(0.0, 0.10, t) * ss(1.0, 0.62, t)
+    f, t = FORK(p)
+    h = h + 1.5 * hump(f, 1.8) * ss(1.0, 0.45, t)
+    c = curve(BOWL + BOWL[:1], 300)
+    q: F64 = cKDTree(c).query(p)[0] * np.where(within(c, p), 1, -1)
+    h = h - 5.2 * ss(-0.6, 4.6, q) - 2.2 * hump(np.hypot((x - 6.6) / 1.2, (y + 4.8) / 1.3), 2.0)
+    f, t = RIM_ROOT(p)
+    h = h + 2.4 * hump(f, 1.5) * ss(1.0, 0.35, t) * ss(0, 0.2, t)
+    h = h + 3.0 * hump(np.hypot((x - 2.6) / 1.0, (y + 4.6) / 1.35), 2.3)  # the little flap before the canal
+    return h + 0.9 * hump(np.hypot(x - 9.0, y + 12.4), 3.0)
+
 # outline in the ear plane: (backwards, up)
 EAR: Final[list[Place]] = [
     (-0.0030, 0.0050),
@@ -598,6 +731,23 @@ EAR: Final[list[Place]] = [
     (-0.0034, -0.0010),
 ]
 EAR_INK: Final[str] = "#5E2C22"
+# the dish the ear is painted on: size of a ring, height over the ear plane
+DISH: Final[list[Place]] = [
+    (1, 0),
+    (0.985, 0.0011),
+    (0.955, 0.0020),
+    (0.91, 0.0024),
+    (0.86, 0.0019),
+    (0.80, 0.0006),
+    (0.73, -0.0010),
+    (0.65, -0.0024),
+    (0.56, -0.0033),
+    (0.46, -0.0038),
+    (0.35, -0.0040),
+    (0.23, -0.0040),
+    (0.11, -0.0040),
+    (0.03, -0.0040),
+]
 
 def ears(ctx: Ctx) -> None:
     # one dark brown line; brightened by the light it looks like a zip
@@ -608,73 +758,90 @@ def ears(ctx: Ctx) -> None:
     face.face_finish(tree(m).nodes["TOON"])
     mu = next(n for n in tree(m).nodes if n.type == "MIX")
     put(mu.inputs[7], (*facedraw.RATIO, 1))
-    n = 112
+    face.live_normal(tree(m))
+    n = 168
     q: F64 = smooth_path([(a, b, 0) for a, b in EAR], n + 1, closed=True)[:-1, :2]
     c = np.array([0.0112, 0.0010])
-    op, ti = math.radians(33), math.radians(-8)
-    tt = [1, 0.985, 0.955, 0.91, 0.86, 0.80, 0.73, 0.65, 0.56, 0.46, 0.35, 0.23, 0.11, 0.03]
-    hh = [
-        0,
-        0.0011,
-        0.0020,
-        0.0024,
-        0.0019,
-        0.0006,
-        -0.0010,
-        -0.0024,
-        -0.0033,
-        -0.0038,
-        -0.0040,
-        -0.0040,
-        -0.0040,
-        -0.0040,
+    # rings from the rim to the middle in front, and behind it (size, height over the ear plane)
+    tt: F64 = np.concatenate([[1, 0.992, 0.98, 0.965], np.linspace(0.945, 0.03, 40)])
+    bk = [
+        (0.996, -0.0006),
+        (0.985, -0.0014),
+        (0.96, -0.0022),
+        (0.92, -0.0030),
+        (0.84, -0.0040),
+        (0.72, -0.0050),
+        (0.62, -0.0056),
+        (0.10, -0.0064),
     ]
-    bk = [(0.985, -0.0012), (0.94, -0.0024), (0.84, -0.0036), (0.62, -0.0050), (0.10, -0.0060)]
+    front: F64 = c + (q - c) * tt[:, None, None]
+    rim = cKDTree(np.concatenate([q + (np.roll(q, -1, 0) - q) * t for t in (0, 0.25, 0.5, 0.75)]) * 1000)
+    d: F64 = rim.query(front * 1000)[0]
+    form = ear_form(front * 1000, d) * ss(0, 1.6, d) / 1000 + 0.0007 * ss(0, 0.5, d)
+    # below the hair only the lower third shows: there the forms run out softly into the lobe
+    calm = 0.24 * ss(-0.002, -0.010, front[1:-1, :, 1])
+    for _ in range(70):
+        beside = np.roll(form, 1, 1)[1:-1]
+        form[1:-1] += calm * (form[2:] + form[:-2] + beside + np.roll(form, -1, 1)[1:-1] - 4 * form[1:-1])
+    dish: F64 = np.interp(-tt, -np.array([t for t, _ in DISH]), [h for _, h in DISH])
+    r, last = len(tt), (len(tt) + len(bk)) * n  # rings in front, points without the two middles
+    middles = (r - 1, r + len(bk) - 1)
+
+    def whole(rings: list[F64]) -> F64:
+        """rings one after the other, and behind them the middle of the innermost ring in front and at the back"""
+        return np.concatenate([*rings, *(rings[k].mean(0)[None] for k in middles)])
+
+    us = whole([*front, *(np.full((n, 2), [-0.0065, -0.027]) for _ in bk)])
+    behind: Bools = np.zeros(len(us), bool)
+    behind[r * n : last] = behind[-1] = True
+    ahead: F64 = np.minimum(us[:, 0] + 0.0034, 0.006) / 0.006
+    tw: F64 = np.clip(ahead, 0, 1) * 0.85 + 0.15
+    # behind the rim as thick as on the rim: another width there cut the line into beads
+    tw[r * n : last] = np.tile(tw[:n], len(bk))
+    tw[: r * n] *= ss(0.0034, 0.0012, d.ravel() / 1000)  # only the rim is inked, the forms inside are painted
+    uv = np.stack([(us[:, 0] + 0.008) / 0.040, (us[:, 1] + 0.030) / 0.060], 1)
+    fs = _ear_faces(n, r, len(bk))
     for s, sd in ((1, "L"), (-1, "R")):
-
-        def place(p: F64, h: float) -> F64:
-            """ear plane -> head: hinged at the front edge, opened by 33 degrees, leaning back a little"""
-            a, b = p[:, 0], p[:, 1]
-            a2 = a * math.cos(ti) - b * math.sin(ti)
-            b2 = a * math.sin(ti) + b * math.cos(ti)
-            return np.stack(
-                [
-                    s * (0.0690 + a2 * math.sin(op) + h * math.cos(op)),
-                    0.0215 + a2 * math.cos(op) - h * math.sin(op),
-                    1.5680 + b2,
-                ],
-                1,
-            )
-
-        front = [c + (q - c) * t_ for t_ in tt]
-        back = [c + (q - c) * t_ for t_, _ in bk]
-        vs: F64 = np.concatenate(
-            [place(p, h) for p, h in zip(front, hh)] + [place(p, h) for p, (_, h) in zip(back, bk)]
-        )
-        us: F64 = np.concatenate([*front, *(np.full((n, 2), [-0.0065, -0.027]) for _ in bk)])
-        r = len(tt)
-        f: list[tuple[int, ...]] = [
-            (k * n + i, k * n + (i + 1) % n, (k + 1) * n + (i + 1) % n, (k + 1) * n + i)
-            for k in range(r - 1)
-            for i in range(n)
-        ] + [tuple((r - 1) * n + i for i in range(n))]
-        b0 = [0, *(r + j for j in range(len(bk)))]
-        f += [
-            (b0[k] * n + (i + 1) % n, b0[k] * n + i, b0[k + 1] * n + i, b0[k + 1] * n + (i + 1) % n)
-            for k in range(len(bk))
-            for i in range(n)
-        ] + [tuple(b0[-1] * n + i for i in range(n))[::-1]]
-        ahead: F64 = np.minimum(us[:, 0] + 0.0034, 0.006) / 0.006
-        tw: F64 = np.clip(ahead, 0, 1) * 0.85 + 0.15
-        # behind the rim as thick as on the rim: another width there cut the line into beads
-        tw[r * n :] = np.tile(tw[:n], len(bk))
-        uv = np.stack([(us[:, 0] + 0.008) / 0.040, (us[:, 1] + 0.030) / 0.060], 1)
-        o = ctx.mesh("ear." + sd, vs, f, m, "head", uv, outline=0.0026, thick_w=tw, line=EAR_INK)
+        back = [_on_head(c + (q - c) * t, h, s) for t, h in bk]
+        vs = whole([_on_head(p, h, s) for p, h in zip(front, form, strict=True)] + back)
+        ds = whole([_on_head(p, h, s) for p, h in zip(front, dish, strict=True)] + back)
+        o = ctx.mesh("ear." + sd, vs, fs, m, "head", uv, outline=0.0026, thick_w=tw, line=EAR_INK)
         ghost(o)
         # tells the material of the face what is ear
         layer(mesh(o), "ear", "FLOAT", "POINT").data.foreach_set("value", np.ones(len(vs), np.float32))
-        nn = np.array([s * 0.80, -0.58, 0.10])
-        ns: F64 = vs - vs.mean(0)
-        ns = ns / np.linalg.norm(ns, axis=1, keepdims=True) * 0.40 + nn
-        ns[r * n :] = np.array([-s * 0.2, 0.9, -0.2]) + ns[r * n :] * 0.2
+        ns: F64 = ds - ds.mean(0)
+        ns = ns / np.linalg.norm(ns, axis=1, keepdims=True) * 0.40 + np.array([s * 0.80, -0.58, 0.10])
+        ns[behind] = np.array([-s * 0.2, 0.9, -0.2]) + ns[behind] * 0.2
         set_normals(o, ns)
+        canvas(o, ds)
+
+def _ear_faces(n: int, front: int, back: int) -> list[tuple[int, ...]]:
+    """front, back: number of rings of n points; the two middles are the last points of all"""
+    fs: list[tuple[int, ...]] = [
+        (k * n + i, k * n + (i + 1) % n, (k + 1) * n + (i + 1) % n, (k + 1) * n + i)
+        for k in range(front - 1)
+        for i in range(n)
+    ]
+    rings = [0, *(front + j for j in range(back))]
+    fs += [
+        (a * n + (i + 1) % n, a * n + i, b * n + i, b * n + (i + 1) % n) for a, b in pairwise(rings) for i in range(n)
+    ]
+    a, b, middle = (front - 1) * n, rings[-1] * n, (front + back) * n
+    fs += [(a + i, a + (i + 1) % n, middle) for i in range(n)]
+    fs += [(b + (i + 1) % n, b + i, middle + 1) for i in range(n)]
+    return fs
+
+def _on_head(p: F64, h: float | F64, side: int) -> F64:
+    """ear plane -> head: hinged at the front edge, opened by 33 degrees, leaning back a little"""
+    op, ti = math.radians(33), math.radians(-8)
+    a, b = p[:, 0], p[:, 1]
+    a2 = a * math.cos(ti) - b * math.sin(ti)
+    b2 = a * math.sin(ti) + b * math.cos(ti)
+    return np.stack(
+        [
+            side * (0.0690 + a2 * math.sin(op) + h * math.cos(op)),
+            0.0215 + a2 * math.cos(op) - h * math.sin(op),
+            1.5680 + b2,
+        ],
+        1,
+    )

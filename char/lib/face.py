@@ -540,6 +540,23 @@ def face_ink() -> bpy.types.Material:
     )
     return m
 
+def live_normal(nt: bpy.types.ShaderNodeTree) -> None:
+    """In renders the modifier `Drawn` (rig.py) gives head and ears the normals they are drawn with. In the live view it
+    is off, so that the solid view shows the real form: there the material turns them with her head itself. They go into
+    the socket Normal of the group; no length = the normals of the mesh."""
+    from char.lib import toon
+
+    b = toon.Builder(nt)
+    dn, on = (b.n("ShaderNodeAttribute", attribute_name=name) for name in ("dn", "drawn"))
+    parts = b.sep(dn.outputs["Vector"])
+    axes = b.n("ShaderNodeGroup", node_tree=toon.head_axes())
+    off = b.math("SUBTRACT", 1.0, on.outputs["Fac"])
+    total = b.vector_math("SCALE", axes.outputs["X"], k=b.math("MULTIPLY", parts["X"], 1.0))
+    for part, axis, sign in (("Y", "Front", -1.0), ("Z", "Up", 1.0)):
+        way = b.vector_math("SCALE", axes.outputs[axis], k=b.math("MULTIPLY", parts[part], sign))
+        total = b.vector_math("ADD", total, way)
+    b.link(b.vector_math("SCALE", total, k=off), nt.nodes["TOON"].inputs["Normal"])
+
 def face_material(rgb: str, glow: str, name: str = "face", threshold: float = -0.14) -> bpy.types.Material:
     """toon material whose colours come from the painted face. Named nodes: FACE, GLOW (images), GLOW_LEVEL (value),
     TOON (group)."""
@@ -626,6 +643,7 @@ def face_material(rgb: str, glow: str, name: str = "face", threshold: float = -0
     _ = ls(g.outputs[0], ad.inputs[0])
     _ = ls(em.outputs[0], ad.inputs[1])
     _ = ls(ad.outputs[0], out.inputs["Surface"])
+    live_normal(nt)
     return m
 
 # ------------------------------------------------------------------ tracks: parameter -> [(frame, value), ...]

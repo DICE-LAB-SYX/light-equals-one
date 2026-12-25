@@ -8,7 +8,7 @@ import os
 from typing import Final, NamedTuple
 
 from char.lib.catmull import smooth_path
-from char.modules import hands_geo
+from char.modules import handnet, hands_geo
 from char.modules.hands_geo import BASE, FINGERS, SK, TUBE, avg, edges_of, field, finger, nail_edge, slope
 from common.kinds import F32, F64, Bools, Floats, Ints, Point, Row
 from common.paths import ROOT
@@ -220,7 +220,7 @@ def _place() -> dict[str, Chart]:
 
 CH: Final[dict[str, Chart]] = _place()
 RM: Final[float] = 0.0066  # radius that turns an angle round a finger into metres of paper
-START: Final[dict[str, float]] = {"thumb": 0.95, "index": 0.33, "middle": 0.30, "ring": 0.32, "pinky": 0.38}
+START: Final[dict[str, float]] = {"thumb": 0.95, "index": 0.33, "middle": 0.30, "ring": 0.32, "pinky": 0.26}
 # the line of life, (a,b)
 LIFE: Final[tuple[tuple[float, float], ...]] = (
     (0.0590, 0.0262),
@@ -642,7 +642,7 @@ def _key(*sources: str) -> str:
 
 def paint(vs: F64, ns: F64, got: dict[str, tuple[F64, Ints]]) -> str:
     """the lines of her hand on the charts of chart() -> path of the picture"""
-    p = f"{D_}lines_{_key(__file__, hands_geo.__file__)}.png"
+    p = f"{D_}lines_{_key(__file__, hands_geo.__file__, handnet.__file__)}.png"
     if os.path.exists(p):
         return p
     img = np.ones((RES[1], RES[0], 3), np.float32)

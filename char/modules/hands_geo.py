@@ -1,19 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from functools import cache
-import hashlib
 import math
-import os
 from typing import Final, NamedTuple, final
 
 from char.lib.catmull import smooth_path
 from common.kinds import F64, Fingers, Ints, Point, Row
-from common.paths import ROOT
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
-from scipy.ndimage import map_coordinates
 from scipy.spatial import cKDTree
 
 FINGERS: Final[tuple[str, str, str, str, str]] = ("thumb", "index", "middle", "ring", "pinky")
@@ -102,20 +98,18 @@ SK: Final[dict[str, Joints]] = {f: joints(f) for f in FINGERS}
 PROF: Final[dict[str, list[tuple[float, float, float, float]]]] = {
     "finger": [
         (0.0, 7.5, 6.45, 8.4),
-        (0.30, 7.1, 6.45, 7.9),
-        (0.52, 6.85, 6.35, 7.5),
-        (0.76, 6.55, 6.15, 6.8),
-        (0.92, 6.5, 6.35, 6.15),
-        (1.0, 6.55, 6.6, 5.9),
-        (1.10, 6.45, 6.35, 5.9),
-        (1.34, 6.0, 5.7, 6.3),
-        (1.62, 5.75, 5.45, 6.05),
-        (1.88, 5.65, 5.45, 5.35),
-        (2.0, 5.7, 5.55, 5.1),
-        (2.14, 5.6, 5.2, 5.3),
-        (2.42, 5.4, 4.40, 5.95),
-        (2.62, 4.85, 3.75, 5.45),
-        (2.80, 3.95, 3.02, 4.2),
+        (0.30, 7.12, 6.42, 7.9),
+        (0.55, 6.78, 6.26, 7.4),
+        (0.80, 6.52, 6.22, 6.6),
+        (1.0, 6.48, 6.42, 6.0),
+        (1.20, 6.24, 6.06, 6.05),
+        (1.50, 5.86, 5.58, 6.25),
+        (1.80, 5.64, 5.42, 5.62),
+        (2.0, 5.62, 5.40, 5.2),
+        (2.20, 5.50, 5.06, 5.5),
+        (2.42, 5.3, 4.40, 5.92),
+        (2.62, 4.95, 3.75, 5.45),
+        (2.80, 4.38, 3.02, 4.2),
     ],
     "thumb": [
         (0.0, 9.5, 8.6, 10.0),
@@ -128,8 +122,8 @@ PROF: Final[dict[str, list[tuple[float, float, float, float]]]] = {
         (2.0, 6.95, 6.6, 6.15),
         (2.15, 6.95, 6.2, 6.6),
         (2.45, 6.65, 5.0, 7.3),
-        (2.68, 5.8, 4.2, 6.7),
-        (2.84, 4.7, 3.4, 5.4),
+        (2.68, 5.95, 4.2, 6.7),
+        (2.84, 5.15, 3.4, 5.4),
     ],
 }
 SIZE: Final[dict[str, float]] = {"thumb": 1.0, "index": 0.985, "middle": 1.0, "ring": 0.935, "pinky": 0.80}
@@ -167,6 +161,10 @@ class Place(NamedTuple):
     h: F64
     v: F64
 
+def _arc(ps: F64) -> F64:
+    """how far along a line its points lie"""
+    return np.concatenate([np.zeros(1), np.cumsum(np.linalg.norm(np.diff(ps, axis=0), axis=1))])
+
 @final
 class Tube:
     """a finger: centre line with frames and half axes at every sample"""
@@ -175,18 +173,22 @@ class Tube:
         js, d, ns = SK[f]
         cap = CAP[f]
         ps: F64 = np.array([js[0], js[1], js[2], js[3] - d[2] * cap])
-        first: F64 = ps[0]
-        way = [first]
-        r = 0.17
-        for a, b, c in ((ps[0], ps[1], ps[2]), (ps[1], ps[2], ps[3])):
-            way += [
-                b + (a - b) * r * 1.6,
-                b + (a - b) * r * 0.55 * 0.5,
-                b + (c - b) * r * 0.55 * 0.5,
-                b + (c - b) * r * 1.6,
-            ]
-        q = smooth_path(np.array([*way, ps[3]]), 140)
-        ls = np.concatenate([np.zeros(1), np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))])
+        # the finger bends in an arc over its joint, not in a corner
+        way: list[F64] = [ps[:1]]
+        h = np.linspace(0, 1, 40)[:, None]
+        for i, reach in ((1, 0.0105), (2, 0.0078)):
+            b: F64 = ps[i]
+            u: F64 = ps[i - 1] - b
+            v: F64 = ps[i + 1] - b
+            r = min(reach, 0.44 * float(np.linalg.norm(u)), 0.44 * float(np.linalg.norm(v)))
+            a, c = b + unit(u) * r, b + unit(v) * r
+            b = b + (b - (a + c) / 2) * 0.35
+            way.append(a * (1 - h) ** 2 + 2 * b * h * (1 - h) + c * h * h)
+        q = np.concatenate([*way, ps[3:]])
+        ls = _arc(q)
+        q = np.stack([np.interp(np.linspace(0, float(ls[-1]), 140), ls, q[:, k]) for k in range(3)], 1)
+        q[1:-1] = (q[:-2] + 2 * q[1:-1] + q[2:]) / 4
+        ls = _arc(q)
         i1, i2 = (int(np.argmin(((q - ps[k : k + 1]) ** 2).sum(1))) for k in (1, 2))
         tl = float(np.linalg.norm(np.diff(ps[2:], axis=0)) / np.linalg.norm(np.diff(js[2:], axis=0)))
         self.t: F64 = np.interp(ls, [0, ls[i1], ls[i2], ls[-1]], [0, 1, 2, 2 + tl])
@@ -421,12 +423,12 @@ def strokes() -> list[Stroke]:
                 (0.0105, 0.0058),
             ],
             1.7,
-            (-0.75, -0.80, -0.65, -0.45, -0.15),
+            (-0.85, -0.95, -0.80, -0.55, -0.15),
         ),
         (
             [(0.0628, 0.0300), (0.0592, 0.0190), (0.0548, 0.0080), (0.0494, -0.0035), (0.0436, -0.0125)],
-            1.5,
-            (-0.50, -0.50, -0.30, -0.05),
+            1.6,
+            (-0.60, -0.62, -0.40, -0.05),
         ),
         (
             [
@@ -438,7 +440,7 @@ def strokes() -> list[Stroke]:
                 (0.0752, 0.0122),
             ],
             1.6,
-            (-0.06, -0.55, -0.50, -0.30, -0.05),
+            (-0.06, -0.62, -0.60, -0.38, -0.05),
         ),
     ):
         q = np.array([(x, y, -0.0145) for x, y in pts])
@@ -451,6 +453,14 @@ def strokes() -> list[Stroke]:
         ((0.0690, -0.0150, -0.0135), 1.2),
     ):
         add([p], 5.2, h)
+    # the belly of a finger folds softly at its joints
+    a = np.radians(np.linspace(-58, 58, 9))[:, None]
+    for f in FINGERS:
+        q = TUBE[f]
+        for t, h in ((1.0, -0.26), (2.0, -0.24)) if f == "thumb" else ((0.36, -0.20), (1.0, -0.30), (2.0, -0.26)):
+            i = int(np.argmin(np.abs(q.t - t)))
+            around = q.centers[i] - q.backs[i] * q.hp[i] * np.cos(a) + q.sides[i] * q.w[i] * np.sin(a)
+            add(around, 1.0, (0.0, h, 0.0))
     return xs
 
 STR: Final[list[Stroke]] = strokes()
@@ -468,6 +478,46 @@ def sculpt(ps: F64) -> F64:
             a = pch(np.arange(n) / max(1, n - 1), np.linspace(0, 1, len(a)), a)[i]
         x = d / s.reach
         o[m] += a * np.exp(-0.5 * x * x) * (x < 3.2)
+    return o + nail_bed(ps)
+
+class Bed(NamedTuple):
+    """where the plate of a nail meets the skin; lo, hi: the box beyond which that does not matter"""
+
+    rim: cKDTree
+    lo: F64
+    hi: F64
+
+@cache
+def _beds() -> dict[str, Bed]:
+    s = 0.5 - 0.5 * np.cos(np.pi * np.linspace(0.02, 1, 160))
+    beds: dict[str, Bed] = {}
+    for f in FINGERS:
+        sides = [_nail(f, np.full(160, u), s) for u in (-1.0, 1.0)]
+        q = np.concatenate([*sides, _nail(f, np.linspace(-1, 1, 30), np.zeros(30))])
+        beds[f] = Bed(cKDTree(q), q.min(0) - 0.0035, q.max(0) + 0.0035)
+    return beds
+
+def nail_bed(ps: F64) -> F64:
+    """the skin round a nail: it swells to a soft wall at the root and the sides and lies deeper under the plate, so
+    that this sits in the finger like a glass in its frame"""
+    o = np.zeros(len(ps))
+    for f, bed in _beds().items():
+        m = np.nonzero(((ps > bed.lo) & (ps < bed.hi)).all(1))[0]
+        if not len(m):
+            continue
+        q = TUBE[f]
+        t0, past, a_all = NAIL[f]
+        t, x, y, z, i, h, _v = q.coords(ps[m])
+        l0 = float(np.interp(t0, q.t, q.line))
+        v = (np.interp(t, q.t, q.line) + np.maximum(z, 0) - l0) / (float(q.line[-1]) + q.cap + past - l0)
+        a = np.arctan2(
+            x / (1.03 * plate_width(f, v, q.at(q.w, i, h))),
+            (y / q.at(q.hd, i, h) - 0.12) / 0.88,
+        )
+        d: F64 = bed.rim.query(ps[m])[0] * 1e3
+        d = np.where((np.abs(a) < np.radians(a_all) * _half(v)) & (v > 0) & (v < 1), -d, d)  # mm, under the plate < 0
+        k = ss(0.95, 0.66, v) * (np.abs(a) < 2.0)
+        o[m] += 1e-3 * k * (0.40 * np.exp(-(((d - 1.0) / 0.80) ** 2)) - 0.42 * ss(0.62, -0.25, d))
     return o
 
 KF: Final[dict[str, float]] = {"thumb": 0.0150, "index": 0.0072, "middle": 0.0072, "ring": 0.0070, "pinky": 0.0066}
@@ -484,68 +534,6 @@ def field(ps: F64) -> tuple[F64, F64, dict[str, F64]]:
 def slope(ps: F64, e: float = 2e-4) -> F64:
     """which way the field rises, and how fast"""
     return np.stack([field(ps + e * np.eye(3)[k])[0] - field(ps - e * np.eye(3)[k])[0] for k in range(3)], 1) / (2 * e)
-
-def nets(fn: Callable[[F64], F64], lo: F64, hi: F64, h: float) -> tuple[F64, Ints]:
-    """surface nets: quads, one vertex per cell that the surface crosses. The field is only computed near the surface
-    (a coarse grid shows where that is)"""
-    ax: list[F64] = [np.arange(float(item), float(u) + h, h) for item, u in zip(lo, hi, strict=True)]
-    n = [len(a) for a in ax]
-    hs = h * 4
-    cx: list[F64] = [np.arange(float(item), float(u) + 2 * hs, hs) for item, u in zip(lo, hi, strict=True)]
-    cn = [len(a) for a in cx]
-    cg = np.stack(np.meshgrid(*cx, indexing="ij"), -1).reshape(-1, 3)
-    cs = np.concatenate([fn(g) for g in np.array_split(cg, max(1, len(cg) // 200000))]).reshape(cn)
-    near = np.empty(n, np.float32)
-    ix = [(a - float(item)) / hs for a, item in zip(ax, lo, strict=True)]
-    for i in range(n[0]):
-        g = np.stack(np.meshgrid(ix[0][i : i + 1], ix[1], ix[2], indexing="ij")).reshape(3, -1)
-        near[i] = map_coordinates(cs, g, order=1).reshape(n[1:])
-    m = np.abs(near) < hs * 1.15
-    i_all = np.argwhere(m)
-    gs = np.stack([ax[k][i_all[:, k]] for k in range(3)], 1)
-    fs = near.astype(float)
-    fs[m] = np.concatenate([fn(g) for g in np.array_split(gs, max(1, len(gs) // 200000))])
-    s = fs < 0
-    c = [k - 1 for k in n]
-    acc = np.zeros((*c, 3))
-    cnt = np.zeros(c)
-    off = [(i, j, k) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
-
-    def cut(o: Sequence[int]) -> tuple[slice, slice, slice]:
-        return (slice(o[0], n[0] - 1 + o[0]), slice(o[1], n[1] - 1 + o[1]), slice(o[2], n[2] - 1 + o[2]))
-
-    for o in off:
-        for d in range(3):
-            if o[d]:
-                continue
-            q = list(o)
-            q[d] = 1
-            a, b = fs[cut(o)], fs[cut(q)]
-            m = (a < 0) != (b < 0)
-            t = np.where(m, a / (a - b + 1e-30), 0)
-            p = np.stack([np.full(c, float(v)) for v in o], -1)
-            p[..., d] += t
-            acc += p * m[..., None]
-            cnt += m
-    i_all = np.argwhere(cnt > 0)
-    ids = np.full(c, -1)
-    ids[tuple(i_all.T)] = np.arange(len(i_all))
-    vs = np.array(lo) + (i_all + acc[tuple(i_all.T)] / cnt[tuple(i_all.T)][:, None]) * h
-    qs: list[Ints] = []
-    for d, (u, v) in enumerate(((1, 2), (2, 0), (0, 1))):
-        m = np.diff(s, axis=d)
-        es = np.argwhere(m)
-        es = es[(es[:, u] > 0) & (es[:, v] > 0) & (es[:, u] < n[u] - 1) & (es[:, v] < n[v] - 1)]
-        ins = s[tuple(es.T)]
-        around: list[Ints] = []
-        for du, dv in ((-1, -1), (0, -1), (0, 0), (-1, 0)):
-            e = es.copy()
-            e[:, u] += du
-            e[:, v] += dv
-            around.append(ids[tuple(e.T)])
-        quads = np.stack(around, 1)
-        qs.append(np.where(ins[:, None], quads, quads[:, ::-1]))
-    return vs, np.concatenate(qs)
 
 def edges_of(qs: Ints) -> Ints:
     es = np.concatenate([qs[:, [0, 1]], qs[:, [1, 2]], qs[:, [2, 3]], qs[:, [3, 0]]])
@@ -564,19 +552,6 @@ def avg(es: Ints, xs: F64, n: int, deg: Ints | None = None) -> F64:
     if xs.ndim == 1:
         return total(xs) / count
     return np.stack([total(xs[:, k]) for k in range(xs.shape[1])], 1) / count[:, None]
-
-def relax(vs: F64, qs: Ints, it: int = 6) -> F64:
-    """even out the grid, always returning to the surface"""
-    e = edges_of(qs)
-    n = len(vs)
-    deg = np.bincount(e.ravel(), minlength=n)
-    v = vs
-    for _i in range(it):
-        v = v + 0.6 * (avg(e, v, n, deg) - v)
-        g = slope(v)
-        d = field(v)[0]
-        v = v - g * (d / ((g * g).sum(1) + 1e-9))[:, None]
-    return v
 
 # ---------------------------------------------------------------- skinning
 def ss(a: float | F64, c: float | F64, x: F64) -> F64:
@@ -636,7 +611,7 @@ def skin_weights(ps: F64) -> dict[str, F64]:
     out["x_half"] = (1 - fing) * np.clip(a1 - a2, 0, 1)
     return out
 
-def spread(wt: dict[str, F64], vs: F64, fs: Ints, ns: F64, it: int = 26, back: int = 90) -> dict[str, F64]:
+def spread(wt: dict[str, F64], vs: F64, fs: Ints, ns: F64, it: int = 11, back: int = 38) -> dict[str, F64]:
     """between two fingers the skin is one web: there the weights flow into each other over some millimetres, so that
     it never folds over itself when the fingers go different ways.
     On the back of the hand it spans from knuckle to knuckle like a cloth, a longer way: no crumple and no pit beside
@@ -676,6 +651,12 @@ def _half(v: F64) -> F64:
         * np.sqrt(np.clip(1 - np.clip((v - 0.80) / 0.20, 0, 1) ** 2.6, 0, 1))
     )
 
+def plate_width(f: str, v: F64, w: F64) -> F64:
+    """the finger grows narrow at its tip (w), its nail hardly does"""
+    w0 = np.interp(NAIL[f][0], TUBE[f].t, TUBE[f].w) * (1 - 0.32 * np.clip(v, 0, 1) ** 2)
+    k = 5e-4
+    return np.maximum(w, w0) + np.maximum(k - np.abs(w - w0), 0) ** 2 / (4 * k)
+
 def _nail(f: str, u: F64, v: F64, lift: float | F64 = 0.0) -> F64:
     """place on the nail: u -1..1 across, v 0 root .. 1 free edge. It continues the back of the finger as a slightly
     flatter tile"""
@@ -694,7 +675,7 @@ def _nail(f: str, u: F64, v: F64, lift: float | F64 = 0.0) -> F64:
         return np.interp(lc, q.line, arr)
 
     k = e / (CAP[f] + past)
-    w, hd = r(q.w) * (1 + 0.10 * k), r(q.hd) * (1 - 0.24 * k**1.5)
+    w, hd = plate_width(f, v, r(q.w)), r(q.hd) * (1 - 0.24 * k**1.5)
     a = np.radians(a_all) * u * _half(v)
     x = w * 1.03 * np.sin(a)
     y = hd * (0.12 + 0.88 * np.cos(a)) + lift + 0.00012
@@ -711,13 +692,16 @@ def nail_edge(f: str, n: int = 90) -> F64:
         p = p - g * (d / ((g * g).sum(1) + 1e-9))[:, None] * 0.8
     return p
 
-def nail(f: str, nu: int = 13, nv: int = 23) -> tuple[F64, list[tuple[int, ...]], F64]:
+def nail(f: str, nu: int = 17, nv: int = 29) -> tuple[F64, list[tuple[int, ...]], F64]:
     """closed thin plate -> vertices, faces, uv"""
     u = np.linspace(-1, 1, nu)
-    v = 0.5 - 0.5 * np.cos(np.pi * np.linspace(0, 1, nv))
+    u = u * (1.18 - 0.18 * u * u)  # closer rows where the plate goes down into its frame
+    v = 0.0002 + 0.9996 * (0.5 - 0.5 * np.cos(np.pi * np.linspace(0, 1, nv)))
     us, qs = np.meshgrid(u, v)
-    t1 = _nail(f, us, qs, 0.00016 + 0.00016 * np.sin(np.pi * np.clip(qs, 0, 1)))
-    t2 = _nail(f, us * 0.985, qs * 0.996, -0.00030)
+    # at the root and the sides the plate dives under the wall of skin, its free edge stands clear
+    sink = np.maximum(np.exp(-((qs / 0.060) ** 2)), np.abs(us) ** 6 * ss(0.95, 0.60, qs))
+    t1 = _nail(f, us, qs, 0.00012 + 0.00034 * np.sin(np.pi * qs) - 0.00046 * sink)
+    t2 = _nail(f, us * 0.985, qs * 0.996, -0.00036 + 0.00014 * np.sin(np.pi * qs) - 0.00034 * sink)
     vs = np.concatenate([t1.reshape(-1, 3), t2.reshape(-1, 3)])
     n = nu * nv
     fs: list[tuple[int, ...]] = [
@@ -756,46 +740,7 @@ GRIP: Final[dict[str, Grip]] = {
     "pinch": Grip((0.0860, 0.0239, -0.0518), (0.169, -0.119, -0.978), (1, 0, 0)),
 }
 
-def _single(qs: Ints) -> bool:
-    """every edge of the net has two faces at most"""
-    e = np.sort(np.concatenate([qs[:, [0, 1]], qs[:, [1, 2]], qs[:, [2, 3]], qs[:, [3, 0]]]), 1)
-    return bool(np.unique(e, axis=0, return_counts=True)[1].max() <= 2)
-
-@cache
-def surface(h: float = 0.00097) -> tuple[F64, Ints]:
-    """skin of the left hand in hand space; kept in char/tex/hands until this file changes"""
-    with open(__file__, "rb") as f:
-        key = hashlib.md5(f.read() + repr(h).encode()).hexdigest()[:12]
-    p = f"{ROOT}/char/tex/hands/skin_{key}.npz"
-    if os.path.exists(p):
-        with np.load(p) as d:
-            return d["V"], d["F"]
-    ps = np.concatenate([SK[f].at for f in FINGERS])
-    ps = np.concatenate([ps, [FA * 0.058 + np.array(k) for k in ((0, 0.024, 0.018), (0, -0.024, -0.018))]])
-    lo = np.minimum(ps.min(0), [-0.05, -0.034, -0.026]) - 0.011
-    hi = np.maximum(ps.max(0), [0, 0.034, 0.018]) + 0.011
-
-    def fn(ps: F64) -> F64:
-        return field(ps)[0]
-
-    v, qs = nets(fn, lo, hi, h)
-    for k in range(1, 8):  # now and then two sheets of the net share an edge: shift the grid a little and try again
-        if _single(qs):
-            break
-        v, qs = nets(fn, lo - k * 0.13 * h, hi, h)
-    v = relax(v, qs)
-    vol = np.einsum("ij,ij->i", v[qs[:, 0]], np.cross(v[qs[:, 1]] - v[qs[:, 0]], v[qs[:, 2]] - v[qs[:, 0]])).sum()
-    qs = qs if vol < 0 else qs[:, ::-1]  # hand space is left-handed, so negative = outwards in the world
-    keep = v @ FA < 0.054
-    fs = qs[keep[qs].all(1)]
-    u = np.unique(fs)
-    mp = np.full(len(v), -1)
-    mp[u] = np.arange(len(u))
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    np.savez_compressed(p, V=v[u], F=mp[fs])
-    return v[u], mp[fs]
-
-def soft_normals(vs: F64, fs: Ints, it: int = 9, back: int = 150) -> F64:
+def soft_normals(vs: F64, fs: Ints, it: int = 4, back: int = 63) -> F64:
     """Vertex normals of a relaxed copy: calm shade shapes instead of every small dent. vs in hand space. The back of
     the hand is smoothed most: a light that grazes it (S14) must not tear the shade into patches at every knuckle"""
     e = edges_of(fs)

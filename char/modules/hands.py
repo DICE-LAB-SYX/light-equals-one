@@ -6,6 +6,7 @@ from typing import Final
 from char.lib import toon
 from char.lib.rig import Ctx
 from char.modules import hands_tex
+from char.modules.handnet import surface
 from char.modules.hands_geo import (
     EL,
     FA,
@@ -20,7 +21,6 @@ from char.modules.hands_geo import (
     soft_normals,
     spread,
     ss,
-    surface,
     unit,
     webs_up,
     world,
