@@ -374,7 +374,7 @@ def materials() -> tuple[bpy.types.Material, bpy.types.Material]:
     return b, i
 
 # ================================================================ shape
-def dense(ps: Sequence[F64], n: int) -> F64:
+def dense(ps: Sequence[F64] | F64, n: int) -> F64:
     p = np.array(ps)
     t = lengths(p)
     qs: F64 = CubicSpline(t, p, bc_type="natural")(np.linspace(0, float(t[-1]), n * 8))
@@ -382,11 +382,23 @@ def dense(ps: Sequence[F64], n: int) -> F64:
     q = np.linspace(0, float(d[-1]), n)
     return np.stack([np.interp(q, d, qs[:, j]) for j in range(3)], 1)
 
-def band(ps: F64, nn: F64, v: F64, uo: Spot, ui: Spot, th: float = 0.0011) -> Part:
+def band(ps: F64, nn: F64, v: F64, uo: Spot, ui: Spot, th: float = 0.0011) -> tuple[Part, Ints]:
     """closed ribbon from a grid ps (rows, columns X, 3) of its right side; nn: normals of that side; v: place along
-    the picture per row; uo, ui: places of the right and of the wrong side"""
+    the picture per row; uo, ui: places of the right and of the wrong side. Its four edges are turned over in a round,
+    not cut: the points of that roll come last, `rim` tells beside which point of the grid each of them lies.
+    -> mesh, rim"""
     n, m = len(ps), len(ps[0])
-    vs = np.concatenate([ps.reshape(-1, 3), (ps - nn * th).reshape(-1, 3)])
+    out = np.zeros_like(ps)
+    out[0] += unit(ps[0] - ps[1])
+    out[-1] += unit(ps[-1] - ps[-2])
+    out[:, 0] += unit(ps[:, 0] - ps[:, 1])
+    out[:, -1] += unit(ps[:, -1] - ps[:, -2])
+    g = np.arange(n * m).reshape(n, m)
+    rim: Ints = np.r_[g[0, :], g[1:, -1], g[-1, :-1][::-1], g[1:-1, 0][::-1]]
+    roll = np.full(n * m, -1)
+    roll[rim] = 2 * n * m + np.arange(len(rim))
+    ms = (ps - nn * th * 0.5 + unit(out) * th * 0.42).reshape(-1, 3)[rim]
+    vs = np.concatenate([ps.reshape(-1, 3), (ps - nn * th).reshape(-1, 3), ms])
     fs: Faces = []
     us: list[Spot] = []
 
@@ -407,17 +419,25 @@ def band(ps: F64, nn: F64, v: F64, uo: Spot, ui: Spot, th: float = 0.0011) -> Pa
             fs.append((i_(i, k, 1), i_(i + 1, k, 1), i_(i + 1, k + 1, 1), i_(i, k + 1, 1)))
             us += [(b(k), vv[i]), (b(k), vv[i + 1]), (b(k + 1), vv[i + 1]), (b(k + 1), vv[i])]
         for k, f in ((0, 0), (m - 1, 1)):
-            q = (i_(i, k, 1), i_(i, k, 0), i_(i + 1, k, 0), i_(i + 1, k, 1))
+            c = (int(roll[i * m + k]), int(roll[(i + 1) * m + k]))
             w = [(a(k), vv[i]), (a(k), vv[i]), (a(k), vv[i + 1]), (a(k), vv[i + 1])]
-            fs.append(q[::-1] if f else q)
-            us += w[::-1] if f else w
+            for q in (
+                (c[0], i_(i, k, 0), i_(i + 1, k, 0), c[1]),
+                (i_(i, k, 1), c[0], c[1], i_(i + 1, k, 1)),
+            ):
+                fs.append(q[::-1] if f else q)
+                us += w[::-1] if f else w
     for i, f in ((0, 0), (n - 1, 1)):
         for k in range(m - 1):
-            q = (i_(i, k, 0), i_(i, k, 1), i_(i, k + 1, 1), i_(i, k + 1, 0))
+            c = (int(roll[i * m + k]), int(roll[i * m + k + 1]))
             w = [(a(k), vv[i]), (a(k), vv[i]), (a(k + 1), vv[i]), (a(k + 1), vv[i])]
-            fs.append(q[::-1] if f else q)
-            us += w[::-1] if f else w
-    return flower.outward(vs, fs, np.array(us))
+            for q in (
+                (i_(i, k, 0), c[0], c[1], i_(i, k + 1, 0)),
+                (c[0], i_(i, k, 1), i_(i, k + 1, 1), c[1]),
+            ):
+                fs.append(q[::-1] if f else q)
+                us += w[::-1] if f else w
+    return flower.outward(vs, fs, np.array(us)), rim
 
 def gnorm(ps: F64) -> F64:
     return unit(np.cross(np.gradient(ps, axis=1), np.gradient(ps, axis=0)))
@@ -429,7 +449,7 @@ def loop(
     dep: float,
     c0: float,
     rot: float,
-    w0: float = 0.0078,
+    w0: float = 0.0066,
     w1: float = 0.0198,
     sag: float = 0.10,
     flip: int = 1,
@@ -440,18 +460,23 @@ def loop(
     e = unit(np.cross(way, OUT) * math.cos(rot) + OUT * math.sin(rot))
     nn = np.cross(e, way)
     nn *= np.sign(nn.dot(OUT))
-    q = np.linspace(0, 1, 45)
-    q = 0.014 + 0.972 * (q - 0.055 * np.sin(4 * np.pi * q) / 1.6)
+    q = np.linspace(0, 1, 61)
+    # both ends begin inside the knot
+    q = 0.005 + 0.990 * (q - 0.055 * np.sin(4 * np.pi * q) / 1.6)
     o = np.sin(np.pi * q) ** 0.78
-
+    # the back of the loop lies flatter, over the hanging ends, which come out from under it
+    flat = ss(0.46, 0.74, q) * (1 - ss(0.74, 0.95, q))
+    turn = ss(0.30, 0.76, q) * (1 - ss(0.76, 0.97, q))
     c = (
         k
         + way * (length * o)[:, None]
-        + nn * (dep * np.sin(2 * np.pi * q) * (0.26 + 0.74 * o) + c0 * ss(0.0, 0.45, o))[:, None]
+        + nn * (dep * np.sin(2 * np.pi * q) * (0.26 + 0.74 * o) * (1 - 0.58 * flat) + c0 * ss(0.0, 0.45, o))[:, None]
         + UP * (-sag * length * o**1.6)[:, None]
     )
     t = unit(np.gradient(c, axis=0))
-    nns = unit(np.cross(np.broadcast_to(e, c.shape), t))
+    angle = (rot * (1 - 0.30 * turn))[:, None]
+    e = unit(np.cross(way, OUT)) * np.cos(angle) + OUT * np.sin(angle)
+    nns = unit(np.cross(e, t))
     nns *= np.sign((nns[4:12] @ nn).mean())
     w = w0 + (w1 - w0) * ss(0.0, 0.92, o)
     x = X[None, :] * flip
@@ -463,7 +488,7 @@ def loop(
     # the rim of the opening flares a little
     p = (
         c[:, None]
-        + e * (X[None, :] * w[:, None])[..., None]
+        + e[:, None] * (X[None, :] * w[:, None])[..., None]
         + nns[:, None] * h[..., None]
         + way * (0.0046 * x**2 * o[:, None] ** 3)[..., None]
     )
@@ -471,7 +496,17 @@ def loop(
     g *= np.sign((g * nns[:, None]).sum(-1).mean())
     a = lengths(c)
     dk = np.clip(0.85 * (1 - ss(0.02, 0.34, o)), 0, 1)
-    return band(p, g, a / a[-1], BU[0], BU[2]), np.tile(np.repeat(dk, len(X)), 2)
+    part, rim = band(p, g, a / a[-1], BU[0], BU[2])
+    dk = np.repeat(dk, len(X))
+    return part, np.r_[dk, dk, dk[rim]]
+
+class Strand(NamedTuple):
+    """What hangs down from the knot: its mesh, its middle line, the place on that of every vertex, its shade."""
+
+    part: Part
+    line: F64
+    row: Ints
+    dk: F64
 
 def tail(
     qs: Sequence[F64],
@@ -482,15 +517,19 @@ def tail(
     skew: float,
     zig: float,
     seed: float,
-    n: int = 26,
-) -> tuple[Part, F64, F64]:
-    """a hanging end: gathered at the knot, opening into soft flutes, cut to a point. -> mesh, centre line, shade"""
-    c = dense(qs, n)
+    n: int = 30,
+) -> Strand:
+    """a hanging end: gathered at the knot, opening into soft flutes, cut to a point and hemmed"""
+    fine = dense(qs, 400)
+    d = np.linalg.norm(np.diff(fine, axis=0), axis=1).sum()
+    hem = np.array([4.6, 4.0, 3.6, 3.3, 3.0, 1.5, 0.0]) * 1e-3  # metres from the end: the seam of the hem, the fold
+    places: F64 = np.r_[np.linspace(0, 1 - 6.5e-3 / d, n), 1 - hem / d]
+    c = np.stack([np.interp(places, np.linspace(0, 1, 400), fine[:, j]) for j in range(3)], 1)
     ts = unit(np.gradient(c, axis=0))
     s = unit(np.cross(ts, OUT))
     nn = np.cross(s, ts)
     nn *= np.sign((nn * OUT).sum(1))[:, None]
-    t = np.linspace(0, 1, n)[:, None]
+    t = places[:, None]
     w = np.interp(t[:, 0], [a for a, _ in hw], [b for _, b in hw])
     x = X[None]
     h = (
@@ -498,6 +537,8 @@ def tail(
         + 0.0011 * np.sin(3.0 * x + 1.0 + seed) * t
         + 0.0009 * np.sin(5.2 * t + seed * 2) * x * t
     )
+    e = (1 - t) * d * 1e3
+    h = h + 0.00035 * ss(3.6, 3.0, e) - 0.00018 * np.exp(-(((e - 3.6) / 0.35) ** 2))
     p = (
         c[:, None]
         + s[:, None] * (x * w[:, None])[..., None]
@@ -506,7 +547,10 @@ def tail(
     )
     g = gnorm(p)
     g *= np.sign((g * nn[:, None]).sum(-1).mean())
-    return band(p, g, t[:, 0], uo, ui), c, np.tile(np.repeat(0.85 * (1 - ss(0.0, 0.20, t[:, 0])), len(X)), 2)
+    part, rim = band(p, g, t[:, 0], uo, ui)
+    r = np.repeat(np.arange(len(c)), len(X))
+    r = np.r_[r, r, r[rim]]
+    return Strand(part, c, r, (0.85 * (1 - ss(0.0, 0.20, t[:, 0])))[r])
 
 def knot(c: F64, rx: float = 0.0076, ry: float = 0.0094, rn: float = 0.0054, m: int = 40) -> tuple[Part, F64]:
     """the band round the middle: three folds run round it, its ends turn inwards"""
@@ -595,24 +639,17 @@ def knot(c: F64, rx: float = 0.0076, ry: float = 0.0094, rn: float = 0.0054, m: 
     us += [(0.9, 0.5)] * (2 * m)
     return flower.outward(np.concatenate(vs), fs, np.array(us)), np.concatenate(dk)
 
-class Rope(NamedTuple):
-    """The cord of the tassel: its mesh, its middle line, the place on that of every vertex, shade in the grooves."""
-
-    part: Part
-    line: F64
-    ring: Ints
-    dk: F64
-
 def rope(
     cs: F64,
     r: float = 0.00105,
     off: float = 0.00118,
     lay: float = 0.0084,
     ply: int = 3,
-    q: int = 6,
+    q: int = 8,
     wind: float = 0.00085,
-) -> Rope:
-    """three strands laid round each other, every one wound with gold thread (uv counts the windings)"""
+) -> Strand:
+    """the cord of the tassel: three strands laid round each other, every one wound with gold thread (uv counts the
+    windings)"""
     d = lengths(cs)
     n = int(d[-1] / lay * 11)
     s = np.linspace(0, float(d[-1]), n)
@@ -642,7 +679,7 @@ def rope(
         strand = flower.outward(w.reshape(-1, 3), f0, np.array(u0))
         strands.append(strand)
         dk.append(0.85 * (1 - ss(0.0007, 0.0020, np.linalg.norm(strand[0] - np.repeat(ps, q, 0), axis=1))))
-    return Rope(flower.joined(strands), ps, np.tile(np.repeat(np.arange(n), q), ply), np.concatenate(dk))
+    return Strand(flower.joined(strands), ps, np.tile(np.repeat(np.arange(n), q), ply), np.concatenate(dk))
 
 OLD: Final[tuple[str, str, str, str, str, str, str, str, str]] = (
     "orn_loopL",
@@ -680,6 +717,43 @@ def along(ctx: Ctx, chain: str, cs: F64) -> F64:
     qs = np.concatenate([*(ps[i] + (ps[i + 1] - ps[i]) * steps for i in range(len(ps) - 1)), ps[-1:]])
     u = np.linspace(0, 1, len(qs))
     return np.maximum.accumulate(u[((cs[:, None] - qs[None]) ** 2).sum(-1).argmin(1)])
+
+def earhooks(ctx: Ctx) -> None:
+    """replace the hooks of the earrings by round rings of the same size at the same place"""
+    import bpy
+
+    old = [o for o in ctx.objs if o.name.startswith("orn_ear") and o.name.endswith("_hook")]
+    ctx.mesh_w = [q for q in ctx.mesh_w if q.o not in old]
+    ctx.objs = [o for o in ctx.objs if o not in old]
+    n, m = 36, 10
+    a, b = np.arange(n) * 2 * np.pi / n, np.arange(m) * 2 * np.pi / m
+    e = np.stack([0 * a, np.cos(a), np.sin(a)], 1)
+    # a little thicker below, where the beads hang in it
+    r = 0.00075 * (1 - 0.14 * np.sin(a))[:, None, None]
+    for o in old:
+        me = mesh(o)
+        at = np.array([v.co[:] for v in me.vertices])
+        c, name, mats = (at.min(0) + at.max(0)) / 2, o.name, [m for m in me.materials if m]
+        bpy.data.objects.remove(o)
+        ring = (
+            c
+            + e[:, None] * np.array([0, 0.0030, 0.0034])
+            + r * (e[:, None] * np.cos(b)[None, :, None] + np.array([1.0, 0, 0]) * np.sin(b)[None, :, None])
+        )
+        fs = [
+            (i * m + k, (i + 1) % n * m + k, (i + 1) % n * m + (k + 1) % m, i * m + (k + 1) % m)
+            for i in range(n)
+            for k in range(m)
+        ]
+        uv = np.array(
+            [
+                ((k + v) / m, (i + u) / n)
+                for i in range(n)
+                for k in range(m)
+                for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))
+            ]
+        )
+        _ = ctx.mesh(name, ring.reshape(-1, 3), fs, mats, "head", uv, outline=0.0006)
 
 def hairbow(ctx: Ctx) -> None:
     """replace the strips of hair.py by the sewn bow"""
@@ -725,12 +799,12 @@ def hairbow(ctx: Ctx) -> None:
             mat=ivo,
             line="#6E4A44",
             path=[
-                at(0.0070, -0.0440, 0.0020),
-                at(0.0098, -0.078, 0.0062),
-                at(0.0128, -0.113, 0.0102),
+                at(0.0104, -0.0415, 0.0020),
+                at(0.0098, -0.078, 0.0040),
+                at(0.0128, -0.113, 0.0084),
                 at(0.0136, -0.1555, 0.0120),
             ],
-            hw=[(0, 0.0060), (0.35, 0.0125), (1, 0.0172)],
+            hw=[(0, 0.0042), (0.10, 0.0070), (0.35, 0.0125), (1, 0.0172)],
             uo=IU[0],
             ui=IU[1],
             amp=0.0036,
@@ -744,12 +818,12 @@ def hairbow(ctx: Ctx) -> None:
             mat=ivo,
             line="#6E4A44",
             path=[
-                at(0.0180, -0.0430, 0.0020),
-                at(0.0290, -0.077, 0.0062),
-                at(0.0382, -0.112, 0.0098),
+                at(0.0158, -0.0412, 0.0020),
+                at(0.0290, -0.077, 0.0050),
+                at(0.0382, -0.112, 0.0090),
                 at(0.0425, -0.1485, 0.0110),
             ],
-            hw=[(0, 0.0060), (0.35, 0.0112), (1, 0.0155)],
+            hw=[(0, 0.0042), (0.10, 0.0068), (0.35, 0.0112), (1, 0.0155)],
             uo=IU[0],
             ui=IU[1],
             amp=0.0034,
@@ -763,12 +837,12 @@ def hairbow(ctx: Ctx) -> None:
             mat=blk,
             line="#1A1011",
             path=[
-                at(0.0100, -0.0420, 0.0055),
-                at(0.0112, -0.068, 0.0112),
-                at(0.0132, -0.092, 0.0143),
+                at(0.0118, -0.0402, 0.0050),
+                at(0.0112, -0.068, 0.0070),
+                at(0.0132, -0.092, 0.0103),
                 at(0.0146, -0.1180, 0.0150),
             ],
-            hw=[(0, 0.0060), (0.35, 0.0112), (1, 0.0170)],
+            hw=[(0, 0.0042), (0.10, 0.0068), (0.35, 0.0112), (1, 0.0170)],
             uo=BU[1],
             ui=BU[2],
             amp=0.0032,
@@ -782,12 +856,12 @@ def hairbow(ctx: Ctx) -> None:
             mat=blk,
             line="#1A1011",
             path=[
-                at(0.0165, -0.0410, 0.0055),
-                at(0.0275, -0.064, 0.0120),
-                at(0.0382, -0.086, 0.0153),
+                at(0.0148, -0.0398, 0.0050),
+                at(0.0275, -0.064, 0.0080),
+                at(0.0382, -0.086, 0.0118),
                 at(0.0497, -0.1080, 0.0160),
             ],
-            hw=[(0, 0.0060), (0.35, 0.0114), (1, 0.0176)],
+            hw=[(0, 0.0042), (0.10, 0.0068), (0.35, 0.0114), (1, 0.0176)],
             uo=BU[1],
             ui=BU[2],
             amp=0.0032,
@@ -796,9 +870,9 @@ def hairbow(ctx: Ctx) -> None:
             seed=1.8,
         ),
     ):
-        q, cs, dk = tail(end.path, end.hw, end.uo, end.ui, end.amp, end.skew, end.zig, end.seed)
-        r = np.tile(np.repeat(np.arange(len(cs)), len(X)), 2)
-        put(end.name, q, end.mat, ctx.chain_w(end.chain, along(ctx, end.chain, cs)[r]), dk, line=end.line)
+        s = tail(end.path, end.hw, end.uo, end.ui, end.amp, end.skew, end.zig, end.seed)
+        w = ctx.chain_w(end.chain, along(ctx, end.chain, s.line)[s.row])
+        put(end.name, s.part, end.mat, w, s.dk, line=end.line)
     c = at(0.0132, -0.0395, 0.0058)
     for nm, q in (
         ("orn_loopL", loop(c - BACK * 0.0028 - UP * 0.0016, (-0.34, -1.0), 0.0440, 0.0096, 0.0088, 0.36, flip=1)),
@@ -807,16 +881,24 @@ def hairbow(ctx: Ctx) -> None:
         put(nm, q[0], blk, "head", q[1])
     q, dk = knot(c + OUT * 0.0010)
     put("orn_knot", q, blk, "head", dk, ol=0.0012)
+    # it runs on through the two beads
+    d = dense(ctx.chains["orn_tas"].pts, 300)
+    axis = np.concatenate([axis, d[(d[:, 2] < axis[-1, 2] - 0.0008) & (d[:, 2] > ORIGIN[2] - 0.1385)]])
     cord = rope(axis)
     put(
         name="orn_cord0",
         q=cord.part,
         mat=toon.gold("orn_goldcord", wrap=(0.00085, 0.15, 1)),
-        w=ctx.chain_w("orn_tas", along(ctx, "orn_tas", cord.line)[cord.ring]),
+        w=ctx.chain_w("orn_tas", along(ctx, "orn_tas", cord.line)[cord.row]),
         dk=cord.dk,
         ol=0.0007,
         line="line",
     )
+    earhooks(ctx)
+    # turned bodies are round by themselves
+    for o in ctx.objs:
+        if o.name.startswith(("orn_ear", "orn_bead", "orn_tcap", "orn_threads", "orn_silk", "orn_cord")):
+            o["fine"] = 0
     say("BOW", sum(len(mesh(o).polygons) for o in ctx.objs if o.name in OLD), "faces")
 
 if __name__ == "__main__":

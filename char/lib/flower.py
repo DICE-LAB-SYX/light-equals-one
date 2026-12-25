@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import pairwise
 import math
 import os
 from typing import TYPE_CHECKING, Final
@@ -13,6 +14,7 @@ from common.paths import ROOT
 
 from PIL import Image
 import numpy as np
+from scipy.interpolate import CubicSpline, PchipInterpolator
 
 if TYPE_CHECKING:
     from char.lib.rig import Ctx, Faces, Weights
@@ -224,8 +226,9 @@ def petal(
     widest at 55 % of its length, then drawn to a point; the edges stand up (cup), a crease runs down the middle. width:
     half width, height scales cup and thickness. Returns the part (vertices, faces, uv per loop) and its edge as a
     polyline (k,3) for the gold wire"""
-    t = np.linspace(0, 1, n) ** 0.92
-    wn = np.interp(t, PT, PW)
+    t = np.linspace(0, 1, max(n, 13)) ** 0.92
+    n = len(t)
+    wn: F64 = PchipInterpolator(PT, PW)(t)
     w = width * wn
     r = l0 + (l1 - l0) * t
     zz = (1 - t) ** 2 * z[0] + 2 * t * (1 - t) * (2 * z[1] - 0.5 * (z[0] + z[2])) + t * t * z[2]
@@ -466,13 +469,13 @@ def sunflower(
     if back is not None:
         for i in range(nb):
             b = 2 * math.pi * i / nb
-            v, f, uv = bead(rs * rb, 1.0, 8, 5)
+            v, f, uv = bead(rs * rb, 1.0, 10, 6)
             c = cs - ns * (rs * 0.140 * depth) + rs * dome * 1.10 * (math.cos(b) * u - math.sin(b) * xs)
             gold.append((c - v[:, 0:1] * xs + v[:, 1:2] * u - v[:, 2:3] * ns, f, uv))
             dk.append(_bead_shade(v, b, rs * rb))
     for i in range(nb):
         b = 2 * math.pi * i / nb
-        v, f, uv = bead(rs * rb, 1.0, 8, 5)
+        v, f, uv = bead(rs * rb, 1.0, 10, 6)
         c = cs + ns * (rs * 0.235 * depth) + rs * dome * 1.10 * (math.sin(b) * xs + math.cos(b) * u)
         gold.append((c + v[:, 0:1] * xs + v[:, 1:2] * u + v[:, 2:3] * ns, f, uv))
         dk.append(_bead_shade(v, b, rs * rb))
@@ -499,7 +502,7 @@ def sunflower(
         normals="keep",
     )
     dark(go_, np.concatenate(dk))
-    nu, nv = 20, 11
+    nu, nv = 36, 18
     rd = rs * dome
     points: list[F64] = []
     for j in range(nv + 1):
@@ -574,9 +577,20 @@ def gold_mat() -> bpy.types.Material:
 
     return toon.gold("orn_gold")
 
-def lathe(prof: Sequence[tuple[float, float]], nu: int = 14) -> Part:
+def lathe(prof: Sequence[tuple[float, float]], nu: int = 14, steps: int = 4) -> Part:
     """closed body of revolution round local Z from [(radius,z),...] top to bottom; first and last radius should be
-    ~0. Returns vertices, faces, uv (per loop)"""
+    ~0. Returns vertices, faces, uv (per loop). The outline runs through the points as a curve of `steps` pieces each,
+    and it is turned in at least 28 steps: `nu` and the points say what the form is, not how many corners it has"""
+    if nu >= 12 or steps > 1:
+        nu = nu * 2 if nu > 28 else 28
+        p = np.asarray(prof, float)
+        u: F64 = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1) ** 0.5)]
+        at = [np.linspace(float(a), float(b), steps, endpoint=False) for a, b in pairwise(u)]
+        q: F64 = CubicSpline(u, p, bc_type="natural")(np.concatenate([*at, u[-1:]]))
+        k = np.repeat(np.arange(len(p) - 1), steps)
+        lo, hi = np.minimum(p[:-1, 0], p[1:, 0])[k], np.maximum(p[:-1, 0], p[1:, 0])[k]
+        q[:-1, 0] = np.clip(q[:-1, 0], lo * 0.97, hi * 1.03)  # a curve that does not swing out between two near points
+        prof = [(x[0], x[1]) for x in q]
     n = len(prof)
     a = np.arange(nu) * 2 * math.pi / nu
     vs = np.concatenate([np.stack([r * np.cos(a), r * np.sin(a), np.full(nu, z)], 1) for r, z in prof])
@@ -597,8 +611,9 @@ def lathe(prof: Sequence[tuple[float, float]], nu: int = 14) -> Part:
     return outward(vs, fs, np.array(uv))
 
 def bead(r: float, sq: float = 1.0, nu: int = 14, nv: int = 8) -> Part:
-    t = np.linspace(0, math.pi, nv + 1)
-    return lathe([(max(r * math.sin(x), r * 0.02), r * sq * math.cos(x)) for x in t], nu)
+    """round bead; those of a ring of beads (nu below 12) stay simple"""
+    t = np.linspace(0, math.pi, (nv if nu < 12 else 16) + 1)
+    return lathe([(max(r * math.sin(x), r * 0.02), r * sq * math.cos(x)) for x in t], nu, 1)
 
 def tassel_tex() -> str:
     p = f"{TEX}/tassel_{VER}.png"
@@ -641,13 +656,13 @@ def skirted(r0: float, r1: float, length: float, nu: int = 20) -> Part:
     return v, f, uv
 
 def threads(
-    r0: float, r1: float, length: float, n: int = 48, rr: float = 0.00058, seed: int = 0, q: int = 5, rows: int = 11
+    r0: float, r1: float, length: float, n: int = 48, rr: float = 0.00058, seed: int = 0, q: int = 6, rows: int = 11
 ) -> Part:
     """`n` twisted silk threads round that core, every one with its own length and a slight wave. local z=0 .. -length
     -> vertices, faces, uv (u = thread number, v = along)"""
     rng = np.random.default_rng(seed)
     parts: list[Part] = []
-    t = np.linspace(0, 1, rows)
+    t: F64 = np.r_[0, 0.04, 0.08, np.linspace(0.12, 1, rows)]
     for i in range(n):
         a = 2 * math.pi * (i + 0.5 * rng.random()) / n
         ls = length * (1 + rng.uniform(-0.055, 0.035))
@@ -658,6 +673,7 @@ def threads(
                 [0.80, 1.0, 0.93, 1.04, 1.04 + (r1 / r0 - 1.04) * 0.62, r1 / r0, r1 / r0 * 0.97],
             )
             * r0
+            * (1 - 0.14 * _ss(0.085, 0.045, t))  # drawn together where the cap holds them
         )
         a_ = a + 0.10 * np.sin(t * 4 + rng.random() * 6) * t + 0.16 * t
         ps = np.stack([w * np.cos(a_), w * np.sin(a_), -ls * t], 1)

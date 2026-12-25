@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import math
-from typing import Final, Literal, NamedTuple, final
+from typing import Final, Literal, NamedTuple
 
 from char.lib import stitch
 from char.lib.stitch import CREAM, GOLD, GOLDW, SILK, SILKD, TAU, Ramp, Thread, rnd, ss, wave
@@ -214,7 +214,6 @@ CLOTHS: Final[dict[str, Cloth]] = {
     "orange": Cloth(ORANGE, "#F6A27C", "#5E2012"),
 }
 
-@final
 class Panel(stitch.Sheet):
     """one panel of the skirt: umax metres of hem, colours of its cloth"""
 
@@ -493,7 +492,7 @@ class Panel(stitch.Sheet):
         v = self.ys_mm
         self.light[:] = np.maximum(self.light, 0.75 * np.exp(-(((v - 0.0007) / 0.0006) ** 2)))
         self.tone[:] = np.maximum(self.tone, 0.34 * np.exp(-(((v - v1) / 0.0007) ** 2)))
-        self.hc += 0.0007 * np.exp(-(((v - 0.0007) / 0.0007) ** 2))
+        self.hc[:] += 0.0007 * np.exp(-(((v - 0.0007) / 0.0007) ** 2))
 
     def bands(self, e: float, sg: int, sc: Scale, rows: Sequence[Cord]) -> None:
         """parallel cords along a side edge at hem position e"""
@@ -533,8 +532,8 @@ def scallops(s: Panel, u0: float, u1: float, y: float, h: float = 0.0036, step: 
     for i in range(n + 1):
         s.knot(u0 + d * i, y + 0.0001, 0.00115)
 
-def tex_front(info: FrontInfo, p: str) -> None:
-    s = Panel(info.umax, width=8192, seed=3)
+def tex_front(info: FrontInfo, p: str, sheet: type[Panel] = Panel) -> None:
+    s = sheet(info.umax, width=8192, seed=3)
     r = s.rng
     v = s.ys_mm
     ins = np.zeros((1, s.width), bool)
@@ -824,10 +823,10 @@ GATHERS: Final[tuple[tuple[float, float, float, float, int], ...]] = (
     (0.058, 0.56, 0.010, 0.45, 1),
 )
 
-def tex_over(info: OverInfo, p: str) -> None:
+def tex_over(info: OverInfo, p: str, sheet: type[Panel] = Panel) -> None:
     seed = info.seed
     big = info.umax > 1.0
-    s = Panel(info.umax, width=5120 if big else 4096, height=2560 if big else 2048, seed=20 + seed)
+    s = sheet(info.umax, width=5120 if big else 4096, height=2560 if big else 2048, seed=20 + seed)
     r = s.rng
     swag(s, info.drape)
     if info.gather:
@@ -917,9 +916,9 @@ def twill(s: Panel, amp: float = 0.03, pitch: float = 0.0014) -> F32:
         * np.sin((s.xs_mm + s.ys_mm) * TAU / pitch)
     ).astype(stitch.F)
 
-def tex_black(info: BlackInfo, p: str) -> None:
+def tex_black(info: BlackInfo, p: str, sheet: type[Panel] = Panel) -> None:
     seed = info.seed
-    s = Panel(info.umax, width=3072, height=3072, seed=40 + seed, cloth="black")
+    s = sheet(info.umax, width=3072, height=3072, seed=40 + seed, cloth="black")
     um = s.um
     swag(s, info.drape, 0.9)
     s.light *= 0.75
@@ -1024,8 +1023,8 @@ def satinfolds(s: Panel, creases: Sequence[Crease]) -> None:
             start=0.004,
         )
 
-def tex_orange(info: OrangeInfo, p: str) -> None:
-    s = Panel(info.umax, width=2048, height=3584, seed=60, cloth="orange")
+def tex_orange(info: OrangeInfo, p: str, sheet: type[Panel] = Panel) -> None:
+    s = sheet(info.umax, width=2048, height=3584, seed=60, cloth="orange")
     um = s.um
     swag(s, info.drape, 1.05)
     satinfolds(
@@ -1273,10 +1272,10 @@ def twigs(s: Panel, u0: float, u1: float, sl: float, n: int, h: float, k: float)
         s.knot(ls / n * 0.30 * math.cos(sl), ls / n * 0.30 * math.sin(sl) + 0.0012, 0.0009 * k)
         s.frame()
 
-def tex_sash(info: SashInfo, p: str) -> None:
+def tex_sash(info: SashInfo, p: str, sheet: type[Panel] = Panel) -> None:
     um, vm, ue = info.umax, info.end.height, info.end.edge
     sc = info.end.scale
-    s = Panel(um, width=2048, height=2560, seed=80 + info.seed, vmax=vm, cloth="orange")
+    s = sheet(um, width=2048, height=2560, seed=80 + info.seed, vmax=vm, cloth="orange")
     k = info.size
     r = s.rng
     w = um - ue
@@ -1319,10 +1318,10 @@ def tex_sash(info: SashInfo, p: str) -> None:
         )
     s.save(p)
 
-def tex_tail(info: TailInfo, p: str) -> None:
+def tex_tail(info: TailInfo, p: str, sheet: type[Panel] = Panel) -> None:
     um, vm, ue = info.umax, info.end.height, info.end.edge
     sc = info.end.scale
-    s = Panel(um, width=1536, height=4096, seed=90 + info.seed, vmax=vm, cloth="black")
+    s = sheet(um, width=1536, height=4096, seed=90 + info.seed, vmax=vm, cloth="black")
     ls = um - ue
     r = s.rng
     s.tone[:] = np.where(s.xs_mm < ue, 0.55, 0)
