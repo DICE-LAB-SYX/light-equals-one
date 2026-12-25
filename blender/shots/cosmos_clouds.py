@@ -17,6 +17,7 @@ from common.kinds import F32, F64, U8, Floats, Point, xyz
 from common.opts import opt
 from common.paths import ROOT
 from common.say import say
+from common.size import WIDTH
 
 import numpy as np
 
@@ -228,7 +229,7 @@ def plate_dir() -> str:
             ]
         ).encode()
     ).hexdigest()[:8]
-    return f"{CACHE}/weather_{VER}_way_{k}"
+    return f"{CACHE}/weather_{VER}_way_{k}" + (f"_{WIDTH}" if WIDTH != 1920 else "")
 
 def write(p: str, im: Floats) -> None:
     import OpenEXR
@@ -279,7 +280,7 @@ def sharp(v: Sky, f: int, w2: int, h2: int, spp: int) -> tuple[Floats, Floats]:
 def plates(
     ws: Callable[[bool], World],
     frames: Sequence[int] | None = None,
-    w: int = 1920,
+    w: int = WIDTH,
     spp: int = 48,
     force: bool = False,
 ) -> None:
@@ -460,7 +461,7 @@ def main(args: Sequence[str]) -> None:
         plates(
             ws=lambda v: plain if plain and not v else ring(v),
             frames=[int(q) for q in opt(args, "--frames", "").split(",")] if "--frames" in args else None,
-            w=opt(args, "--w", 1920),
+            w=opt(args, "--w", WIDTH),
             spp=opt(args, "--spp", 48),
             force="--force" in args,
         )

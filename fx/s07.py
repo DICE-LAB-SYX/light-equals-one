@@ -16,6 +16,7 @@ from common.kinds import F32, F64, Floats, Records
 from common.opts import opt
 from common.paths import ROOT
 from common.say import say
+from common.size import WIDTH, ZOOM
 from comp import film
 from comp.engine import read_exr
 from fx import gate, splash
@@ -56,8 +57,8 @@ class Events:
 
 EV: Final[Events] = Events.read(f"{R}/shots/S07/events.json")
 SUN: Final[F64] = np.array(EV.sun, float) / np.linalg.norm(EV.sun)
-W: Final[int] = 1920
-H: Final[int] = 804
+W: Final[int] = WIDTH
+H: Final[int] = round(804 * ZOOM)
 LEAD: Final[float] = 2.2  # frames between the top of a column breaking the water and its kick
 
 @final
@@ -795,7 +796,7 @@ def load(f: int, cam: Cam) -> tuple[F32, F32, float]:
     fr = read_exr(gate.frame("S07", f))
     if fr.matte is None or fr.z is None:
         raise RuntimeError(f"frame {f} of S07 has no matte or no depth")
-    k = film.whole(fr.matte, fr.z)
+    k = film.whole(fr.matte, fr.z, max(1.0, ZOOM))
     z = np.asarray(fr.z, "f4")
     a = (k > 0.95) & (np.nan_to_num(z, nan=1e10, posinf=1e10) < 1e9)
     r = cam.raw(f)

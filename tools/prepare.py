@@ -12,6 +12,7 @@ from typing import Final, final
 from blender.lib import sources
 from common import paths, programs
 from common.say import say
+from common.size import WIDTH
 
 ROOT: Final[Path] = Path(paths.ROOT)
 
@@ -64,7 +65,7 @@ LAST: Final[tuple[Step, ...]] = (
 STEPS: Final[tuple[Step, ...]] = FIRST + CAMERAS + LAST
 
 def signature(step: Step) -> str:
-    """Return one short word that changes when a source file of the step changes."""
+    """Return one short word that changes when a source file of the step changes, or the size of its pictures."""
     her = [path for pattern in HER_SOURCES for path in sorted(ROOT.glob(pattern))]
     files = her if step.name == "her" or step in CAMERAS else []
     if step.name != "her":
@@ -72,6 +73,8 @@ def signature(step: Step) -> str:
     digest = hashlib.md5()
     for path in files:
         digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    if WIDTH != 1920 and step.name in {"clouds", "crown"}:
+        digest.update(str(WIDTH).encode())
     return digest.hexdigest()[:12]
 
 def accept(step: Step) -> None:

@@ -11,6 +11,7 @@ from typing import Final, final
 from common.kinds import F64
 from common.opts import opt
 from common.say import say
+from common.size import PERCENT
 from fx import gate, plan25
 from fx.core import Cam, Canvas, Drops, Light, R, Shine, read_zc, write_exr
 
@@ -80,7 +81,7 @@ def halo_drops(n: int, seed: int = 6) -> Halo:
     return Halo(p=ps[keep], v=vs[keep], s=ss[keep], o=o_all[keep])
 
 def spray(argv: list[str]) -> None:
-    pct = opt(argv, "--pct", 100)
+    pct = opt(argv, "--pct", PERCENT)
     n = opt(argv, "--n", 1.0)
     w, h = round(1920 * pct / 100), round(1080 * pct / 100)
     with open(f"{R}/shots/S25/events.json") as j:

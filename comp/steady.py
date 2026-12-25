@@ -67,7 +67,7 @@ class Set:
                 c=c,
                 matte=cv2.dilate(m, np.ones((5, 5), "u1")),
                 z=cv2.medianBlur(z, 5),
-                soft=cv2.GaussianBlur(tone(c), (0, 0), 2.6),
+                soft=cv2.GaussianBlur(tone(c), (0, 0), 2.6 * max(1.0, c.shape[1] / 1920)),
             )
             for k in [k for k in self.views if abs(k - f) > self.reach]:
                 del self.views[k]
@@ -167,7 +167,7 @@ def _steadied(ss: Set, f: int, seg: list[int], rad: int) -> tuple[F32, float] | 
     k = f + 1 if f + 1 in seg else f - 1
     # in a fast move the colour is blurred by the open shutter and the depth is not, and nobody sees noise there
     go = here.run(k) if k in seg else 0.0
-    slow = float(np.clip((8.0 - go) / 3.0, 0, 1))
+    slow = float(np.clip((8.0 - go / max(1.0, w / 1920)) / 3.0, 0, 1))
     if slow <= 0:
         return None
     near = cv2.erode(z0, BOX)

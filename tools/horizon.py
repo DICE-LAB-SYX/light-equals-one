@@ -22,15 +22,16 @@ def _repaired(path: str, new: str) -> tuple[int, int]:
     z = next(np.asarray(c.pixels) for n, c in ch.items() if n.endswith(("Depth.Z", "Depth.V")))
     far = (z > 1200) & (z < 1e9)
     n = 0
+    s = max(1, z.shape[1] // 1920)
     for name, c in ch.items():
         if "Combined" not in name:
             continue
         b = np.array(c.pixels)
         for i in np.where(far.any(0))[0]:
             r = np.where(far[:, i])[0]
-            t = r.min() - 3
+            t = r.min() - 3 * s
             if t > 0:
-                b[r.min() - 1 : r.max() + 3, i] = b[t, i]
+                b[r.min() - s : r.max() + 3 * s, i] = b[t, i]
                 n += 1
         c.pixels = b
     if n:

@@ -11,6 +11,7 @@ from typing import Final, Self, final
 from common.kinds import F32, F64, Bools, Floats
 from common.opts import opt
 from common.say import say
+from common.size import PERCENT
 from fx import gate, plan06, s24
 from fx.core import DEV, Cam, Canvas, Drops, Light, R, Shine, read_zc, vec3, vec4, write_exr
 from fx.veil import outlook
@@ -997,7 +998,7 @@ def draw(c: Canvas, drops: Drops, light: Light, sun: F64, shine: Shine, pct: int
     s24.streaks(c, drops, light, q, shine)
 
 def spray(args: Sequence[str]) -> None:
-    pct = opt(args, "--pct", 100)
+    pct = opt(args, "--pct", PERCENT)
     n = opt(args, "--n", 1.0)
     ws, h = round(1920 * pct / 100), round(804 * pct / 100)
     cam = Cam.read(f"{R}/shots/S06/cam.json", ws, h, shutter=0.5)

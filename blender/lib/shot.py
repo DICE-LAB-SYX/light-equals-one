@@ -12,6 +12,7 @@ from blender.lib import camtab, cast, layers, opus_lib
 from common.bl import Animated, eye, fcurves, find, lens, scene_cycles, tree, world
 from common.paths import ROOT
 from common.say import say
+from common.size import WIDTH
 
 import bpy
 
@@ -168,7 +169,7 @@ class Shot:
 
     def run(self, build: Callable[[Shot], object]) -> None:
         a = self.args
-        w = int(os.environ.get("FILM_W", "1920"))  # 1080p; FILM_W=2560 or 3840 for a larger picture
+        w = WIDTH
         size = (w, w * 9 // 16 if self.full else round(w * 1072 / 2560))
         name = self.script()
         if self._complete(name, size):

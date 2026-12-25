@@ -25,6 +25,7 @@ from blender.lib import gpuslot
 from common import programs
 from common.kinds import F32, U8, Ints
 from common.paths import PYTHON, ROOT
+from common.size import FILM, HEIGHT, WIDTH
 from comp import film, render
 from comp.engine import Engine, Frame
 from tools import journal, stale as age
@@ -36,12 +37,9 @@ R: Final[str] = ROOT
 D: Final[str] = R + "/out/plates"
 LOG: Final[str] = R + "/shots/_log"
 RAW: Final[str] = LOG + "/raw"  # all plates small, for tools/flashfix.py
-W: Final[int] = 1920
-H: Final[int] = 1080
 N: Final[int] = film.END + 1
 SMALL: Final[tuple[int, int]] = (192, 108)
-SLOT: Final[int] = 3840 * 2160 * 20 + W * H * 4
-FILM: Final[str] = os.environ.get("FILM") or "out/light-equals-one_1080p.mp4"
+SLOT: Final[int] = 3840 * 2160 * 20 + WIDTH * HEIGHT * 4
 SEG: Final[list[tuple[int, int]]] = [
     (0, 551),
     (552, 1103),
@@ -76,7 +74,8 @@ def stamp(p: str) -> str:
 def code() -> str:
     parts = [f"{R}/comp/{n}.py" for n in CODE]
     parts += [f"{R}/blender/shots/{n}.py" for n in ("finale", "page", "page_draw", "pull")]
-    return hashlib.md5(b"".join(Path(p).read_bytes() for p in parts)).hexdigest()[:12]
+    size = b"" if WIDTH == 1920 else str(WIDTH).encode()
+    return hashlib.md5(b"".join(Path(p).read_bytes() for p in parts) + size).hexdigest()[:12]
 
 # the end shows a small picture of S07 and the lines of its script
 PIC: Final[tuple[str, ...]] = (
@@ -177,7 +176,7 @@ def _reader() -> None:
 
 def _read(f: int, name: str) -> Handed:
     """frame f, layered as the film shows it, into a slot"""
-    q = render.load(f, W, H)
+    q = render.load(f)
     memory = _memory(name)
     at = 0
 
@@ -232,7 +231,7 @@ def _save(f: int, q: Plate) -> None:
 
 def _finisher(todo: Queue[Handed | None], done: Queue[int | None], free: Queue[str]) -> None:
     """one process with the card"""
-    e = Engine(W, H)
+    e = Engine(WIDTH, HEIGHT)
     ex = ThreadPoolExecutor(4)
     js: list[Future[None]] = []
 
@@ -357,7 +356,7 @@ def maker() -> Callable[[int], bytes]:
             return x.tobytes()
         o: U8 | None = None
         if z.q.any() or z.box[1]:
-            o = np.zeros((H, W, 4), "u1")
+            o = np.zeros((HEIGHT, WIDTH, 4), "u1")
             o[s] = z.o if z.box[1] else 0
         return render.calm(z.x, gains[f], o).tobytes()
 
@@ -366,7 +365,7 @@ def maker() -> Callable[[int], bytes]:
 def piece(a: int, b: int, out: str) -> int:
     """frames a..b with the guard on top -> the same encoder as comp/render.py"""
     make = maker()
-    enc = subprocess.Popen(render.encoder(W, H, out), stdin=subprocess.PIPE)
+    enc = subprocess.Popen(render.encoder(WIDTH, HEIGHT, out), stdin=subprocess.PIPE)
     if enc.stdin is None:
         raise BrokenPipeError("ffmpeg takes no pictures")
     ex = ThreadPoolExecutor(4)

@@ -11,6 +11,7 @@ from typing import Final, final
 from common.kinds import F32, F64, Bools, Floats, Ints
 from common.opts import opt
 from common.say import say
+from common.size import PERCENT
 from fx import froth, gate, plan11, veil
 from fx.core import DEV, Cam, Canvas, Drops, Light, R, Shine, read_zb, read_zc, step, times, vec3, write_exr
 from fx.crown import Flown
@@ -1216,7 +1217,7 @@ def run(cut: str, fr: set[int], pct: int, n: float, prev: str, out: str) -> None
         way = plan11.CAMS[cut]
         vc = (way(g + 0.5)[0][:3, 3] - way(g - 0.5)[0][:3, 3]) * 24.0 if q.travel else None
         near_step(q.near, g, cam, box=q.box, v=q.flow, vc=vc, clear=q.gap)
-        glass = replace(shine, gain=0.8, amb=1.3, fstop=2.2, focus=q.focus, rmax=60.0, fi=0.1, fo=0.05, taper=1.0)
+        glass = replace(shine, gain=0.8, amb=1.3, fstop=2.2, focus=q.focus, rmax=60.0 * pct / 100, fi=0.1, fo=0.05, taper=1.0)
         c.draw(q.near.drops, lt, sun, glass)
         rgba = c.rgba()
         rgba = volume[0] * (1 - rgba[..., 3:]) + rgba if volume else rgba
@@ -1434,7 +1435,7 @@ def main(argv: list[str]) -> None:
         run(
             cut=cut,
             fr={int(x) for x in opt(argv, "--only", "").split(",")} if "--only" in argv else set(range(a, b + 1)),
-            pct=opt(argv, "--pct", 100),
+            pct=opt(argv, "--pct", PERCENT),
             n=opt(argv, "--n", 1.0),
             prev=opt(argv, "--prev", ""),
             out=opt(argv, "--out", f"{R}/shots/S11/fx"),

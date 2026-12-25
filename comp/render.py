@@ -15,6 +15,7 @@ from typing import Final, NamedTuple, final
 from common import programs
 from common.kinds import F32, U8
 from common.say import say
+from common.size import HEIGHT, WIDTH
 from comp import film, ghosts, script_text
 from comp.engine import Engine, Frame, read_exr
 from comp.looks import params
@@ -65,7 +66,7 @@ def _exposed(f: int, frame: Frame) -> Frame:
             am += w * other.matte
     return Frame(acc, am, frame.z)
 
-def load(f: int, w: int = 1920, h: int = 1080, path: str | None = None, prev: bool = False) -> Loaded:
+def load(f: int, w: int = WIDTH, h: int = HEIGHT, path: str | None = None, prev: bool = False) -> Loaded:
     """film frame f with its layers and its lettering, for a film of w x h; path: another render than the one in
     shots/; prev: take a preview if there is no render"""
     sid = film.shot_at(f)[0]
@@ -164,7 +165,7 @@ class Options:
     out: str = ""
     all: bool = False
     jobs: int = 4
-    size: str = "1920x1080"
+    size: str = f"{WIDTH}x{HEIGHT}"
     prev: bool = False
     noguard: bool = False
     h264: bool = False

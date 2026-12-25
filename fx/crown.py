@@ -15,6 +15,7 @@ from common.kinds import F32, F64, Ints
 from common.opts import opt
 from common.paths import ROOT
 from common.say import say
+from common.size import PERCENT
 from fx import plan25, wave_shape
 from fx.core import DEV, Cam, Canvas, Drops, Light, R, Shine, hg, mat44, tri, vec3, vec4, write_exr
 
@@ -1579,7 +1580,7 @@ def fly(
         mixg=0.62,
         thick=1.0 / k,
         haze=(0.42, 0.58, 0.80, 14000.0),
-        rmax=6.0,
+        rmax=6.0 * w / 2400,
         minpx=0.9,
         ztol=12.0,
         glint=0.15,
@@ -1698,7 +1699,7 @@ def main(argv: list[str]) -> None:
     if "proxy" in argv:
         proxy(R + "/cache/s25/proxy.npz")
         return
-    pct = opt(argv, "--pct", 100)
+    pct = opt(argv, "--pct", PERCENT)
     w, h = round(2400 * pct / 100), round(1350 * pct / 100)
     a, b = map(int, opt(argv, "--frames", "2184-2363").split("-"))
     fr = sorted({int(x) for x in opt(argv, "--only", "").split(",")}) if "--only" in argv else range(a, b + 1)

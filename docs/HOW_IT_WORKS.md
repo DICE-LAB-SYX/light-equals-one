@@ -33,6 +33,7 @@ uv run film plan                      # 只列出过期的帧和原因
 uv run film render --only S07,S16     # 只渲这些镜头
 uv run film render --no-finish        # 只渲帧，不收尾
 uv run film finish                    # 帧都在时，只做合成、编码和检验
+uv run film render --4k               # 整条流程按 3840×2160 做，其他命令也认这个参数
 ```
 
 ## 单个镜头
@@ -83,7 +84,8 @@ uv run film her
 | `BLENDER` | `blender.exe` 的完整路径 |
 | `FFMPEG` | `ffmpeg.exe` 和 `ffprobe.exe` 所在的文件夹 |
 | `BGM` | 音乐文件，默认 `audio/bgm.m4a` |
-| `FILM` | 要检验或写入的成片，默认 `out/light-equals-one_1080p.mp4` |
+| `FILM` | 要检验或写入的成片，默认 `out/light-equals-one_1080p.mp4`，4K 是 `_4k.mp4` |
+| `FILM_W` | 画面宽度，默认 1920；`--4k` 等于设成 3840 |
 | `CLAUDE_BLEND` | 换一个人物模型文件 |
 | `GPU_NEED` | 开始渲染前必须空闲的显存（MB），默认 14000 |
 

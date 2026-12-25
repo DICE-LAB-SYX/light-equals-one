@@ -16,6 +16,7 @@ from common.kinds import F32, F64, U8, Bools, Floats
 from common.opts import opt
 from common.paths import PYTHON
 from common.say import say
+from common.size import HEIGHT, WIDTH
 from fx import gate, plan11, plan27
 from fx.plan11 import ss
 
@@ -30,9 +31,10 @@ import numpy as np
 from numpy.typing import NDArray
 import warp as wp
 
+# the size the lines are measured in, and how many dots of the drawing lie on one of its pixels
 W: Final[int] = 1920
 H: Final[int] = 1080
-SS: Final[int] = int(os.environ.get("PRINT_SS", "3"))
+SS: Final[int] = int(os.environ.get("PRINT_SS", "3" if WIDTH <= 1920 else "5"))
 
 def progress(f: float | F64) -> F64:
     return (np.asarray(f, float) - 2476) / 11.0
@@ -456,7 +458,7 @@ class Print:
                 _ = cv2.ellipse(a_all, o, (ax[0] + int(1.5 * SS), ax[1] + int(1.5 * SS)), an, 0, 360, 1, -1)
                 _ = cv2.ellipse(a_all, o, ax, an, 0, 360, 0, -1)
         ink = a_all.astype(bool) | (contour(edge(sea, ~sea), 2.4) & (np.abs(dy) < 0.5 * rs) & (yn > 0.5))
-        return 1.0 - cv2.resize(ink.astype("f4"), (W, H), interpolation=cv2.INTER_AREA)
+        return 1.0 - cv2.resize(ink.astype("f4"), (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
 
 def matte(path: str) -> F32:
     import OpenEXR
@@ -469,7 +471,7 @@ def signature() -> str:
     """the print hangs on nothing but the code it is drawn by"""
     d = Path(__file__).resolve().parent
     names = ("engrave", "wave", "wave_shape", "ocean", "plan27", "plan11")
-    return hashlib.md5(b"".join((d / f"{n}.py").read_bytes() for n in names) + str(SS).encode()).hexdigest()[:10]
+    return hashlib.md5(b"".join((d / f"{n}.py").read_bytes() for n in names) + f"{SS} {WIDTH}".encode()).hexdigest()[:10]
 
 def drawn(f: int) -> str:
     return f"{R}/cache/s27/print_{signature()}_{f:04d}.npy"
@@ -510,7 +512,7 @@ def main(argv: list[str]) -> None:
 def run(argv: list[str]) -> None:
     fr, out = asked(argv)
     if "--draw" in argv:  # only the engravings, no frame is needed
-        with ProcessPoolExecutor(min(6, len(fr))) as ex:
+        with ProcessPoolExecutor(min(6 if WIDTH <= 1920 else 3, len(fr))) as ex:
             _ = list(ex.map(sheet_of, fr))
         say("DRAWN", len(fr))
         return

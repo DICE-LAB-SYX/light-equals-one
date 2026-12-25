@@ -6,6 +6,7 @@ from typing import Final, NamedTuple
 
 from common.kinds import F32, F64, U8, Bools
 from common.paths import ROOT
+from common.size import odd
 from comp.engine import Frame, read_exr
 from comp.options import Finish, Rgb
 
@@ -57,8 +58,17 @@ def exr(f: int, sid: str | None = None) -> str:
     sid = sid or shot_at(f)[0]
     return f"{R}/shots/{sid}/{f:04d}.exr"
 
-def _blur(a: F32, s: float) -> F32:
-    return cv2.GaussianBlur(a, (0, 0), s)
+def _blur(a: F32, s: float, k: float = 1.0) -> F32:
+    """k: how many pixels a pixel of a film 1920 wide has become; wide blurs are worked out at that size"""
+    if k <= 1 or s < 4:
+        return cv2.GaussianBlur(a, (0, 0), s * max(k, 1.0))
+    h, w = a.shape[:2]
+    small = cv2.resize(a, (round(w / k), round(h / k)), interpolation=cv2.INTER_AREA)
+    return cv2.resize(cv2.GaussianBlur(small, (0, 0), s), (w, h), interpolation=cv2.INTER_LINEAR)
+
+def _zoom(w: int) -> float:
+    """lengths in pixels are written down for a film 1920 wide; a small preview keeps them as they are"""
+    return max(1.0, w / 1920)
 
 def _load(q: str, h: int, w: int) -> F32:
     """a layer of particles, premultiplied, with its coverage, at the size of the render"""
@@ -69,13 +79,13 @@ def _load(q: str, h: int, w: int) -> F32:
     x[..., 3] = np.clip(x[..., 3], 0, 1)
     return x
 
-def _fill(a: F32, v: F32, sizes: tuple[float, ...]) -> F32:
+def _fill(a: F32, v: F32, sizes: tuple[float, ...], k: float = 1.0) -> F32:
     """a continued into the places where v is 0, from the nearest places where it is 1"""
     out: F32 | None = None
     for s in sizes:
-        d = _blur(v, s)
+        d = _blur(v, s, k)
         share: F32 = np.maximum(d, 1e-4)
-        e = _blur(a * v[..., None], s) / share[..., None]
+        e = _blur(a * v[..., None], s, k) / share[..., None]
         t: F32 = np.clip(d * 8, 0, 1)[..., None]
         out = e if out is None else out * (1 - t) + e * t
     return a if out is None else np.where(v[..., None] > 0, a, out)
@@ -86,14 +96,19 @@ def _least(a: F32, b: F32) -> F32:
 def _most(a: F32, b: F32) -> F32:
     return np.maximum(a, b)
 
-def _disk(n: int) -> U8:
+def _disk(n: int, k: float = 1.0) -> U8:
+    n = odd(n * k)
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))
+
+def _square(n: int, k: float = 1.0) -> U8:
+    n = odd(n * k)
+    return np.ones((n, n), "u1")
 
 def _ss(a: float, b: float, x: F32) -> F32:
     u: F32 = np.clip((x - a) / (b - a), 0, 1)
     return u * u * (3 - 2 * u)
 
-def whole(m: F32, z: F32 | None = None) -> F32:
+def whole(m: F32, z: F32 | None = None, k: float = 1.0) -> F32:
     """her matte without holes. In a shot with haze (S07) some samples of every pixel end in the air before they reach
     her and leave neither matte nor depth: 1-exp(-.015 to .020 per metre), and many more over dark cloth, because
     there the air is most of what one sees and Cycles sends its samples
@@ -101,42 +116,42 @@ def whole(m: F32, z: F32 | None = None) -> F32:
     depth (1e10), although nothing can be seen through them. Here the share of samples that arrives is measured round
     every pixel and divided out: what lies inside her is 1, soft edges, gaps
     in the hair and dissolving tips stay as they are (there the depth, one sample per pixel, tells how much of her
-    there is). m: matte of the render, z: its depth"""
+    there is). m: matte of the render, z: its depth, k: see _blur()"""
     m = np.clip(np.asarray(m, "f4"), 0, 1)
     on = m > 0.3
     hi = max(float(np.percentile(m[on], 80)), 0.3) if on.any() else 1.0
-    b1: F32 = _blur(m, 1.2) / hi
+    b1: F32 = _blur(m, 1.2, k) / hi
     core = (b1 > 0.42).astype("u1")
-    n = int(core.sum())
+    n = int(core.sum()) / k**2
     if n < 40:
         return np.clip(m / hi, 0, 1)
     big = n > 6000
     d = cv2.distanceTransform((b1 > 0.05).astype("u1"), cv2.DIST_L2, 5)
-    deep = (_ss(8.0, 15.0, d) if big else _ss(2.5, 5.0, d)) * _ss(0.36, 0.56, b1)
-    i = cv2.erode(core, _disk(7 if big else 3)).astype("f4")
-    i = i if i.sum() > 60 else core.astype("f4")
-    w = _blur(i, 4.0)
+    deep = (_ss(8.0 * k, 15.0 * k, d) if big else _ss(2.5 * k, 5.0 * k, d)) * _ss(0.36, 0.56, b1)
+    i = cv2.erode(core, _disk(7 if big else 3, k)).astype("f4")
+    i = i if i.sum() > 60 * k**2 else core.astype("f4")
+    w = _blur(i, 4.0, k)
     g = float(m[i > 0].mean())
     t: F32 = np.clip(w * 12, 0, 1)
     ws: F32 = np.maximum(w, 1e-4)
-    q = np.asarray(_blur(m * i, 4.0) / ws * t + g * (1 - t), "f4")
-    sol: F32 = np.maximum(_blur(cv2.erode(core, _disk(11 if big else 5)).astype("f4"), 1.2), deep)
+    q = np.asarray(_blur(m * i, 4.0, k) / ws * t + g * (1 - t), "f4")
+    sol: F32 = np.maximum(_blur(cv2.erode(core, _disk(11 if big else 5, k)).astype("f4"), 1.2, k), deep)
     if z is not None and z.shape == m.shape:
         z = np.nan_to_num(np.asarray(z, "f4"), nan=1e10, posinf=1e10)
         a = (i > 0) & (z < 1e9)
         if a.any():
             near = (z < np.median(z[a]) + 2.2).astype("f4")
             full = max(float(near[i > 0].mean()), 0.05)
-            c: F32 = np.maximum(np.minimum(_blur(near, 3.0) / full, 1.0), deep)
+            c: F32 = np.maximum(np.minimum(_blur(near, 3.0, k) / full, 1.0), deep)
             out = (b1 < 0.02).astype("f4")
-            beside: F32 = np.maximum(_blur(out, 6.0), 1e-3)
+            beside: F32 = np.maximum(_blur(out, 6.0, k), 1e-3)
             # ok: what lies beside her is far away (not the floor at her feet), so depth can tell the two apart
-            ok = 1 - _ss(0.05, 0.20, _blur(near * out, 6.0) / beside)
+            ok = 1 - _ss(0.05, 0.20, _blur(near * out, 6.0, k) / beside)
             c = np.maximum(c, 0.05)
-            seen: F32 = np.clip(_blur(m, 3.0) / c, 0.4, 4.0)
+            seen: F32 = np.clip(_blur(m, 3.0, k) / c, 0.4, 4.0)
             q = np.asarray(seen * ok + q * (1 - ok), "f4")
             inside: F32 = np.maximum(
-                _ss(0.74, 0.90, _blur(near, 3.5) / full) * _ss(0.25, 0.45, _blur(m, 2.0) / hi), deep
+                _ss(0.74, 0.90, _blur(near, 3.5, k) / full) * _ss(0.25, 0.45, _blur(m, 2.0, k) / hi), deep
             )
             sol = np.asarray(inside * ok + sol * (1 - ok), "f4")
     q = np.maximum(q, 0.3)
@@ -147,6 +162,7 @@ def _around(f: int, frame: Frame, root: str) -> Frame:
     her and the lens. Behind her it is laid with her own soft matte, so no depth picture can cut a hole into her"""
     r, m, z = np.array(frame.rgb, "f4"), frame.matte, frame.z
     h, w = r.shape[:2]
+    s = _zoom(w)
     y = _load(f"{root}/fxb/{f:04d}.exr", h, w)
     p = f"{root}/fx/{f:04d}.exr"
     o = np.asarray(r * (1 - y[..., 3:]) + y[..., :3], "f4")
@@ -156,21 +172,22 @@ def _around(f: int, frame: Frame, root: str) -> Frame:
         mm = np.zeros((h, w), "f4")
         if q.any():  # the rest only round her
             a, b = np.flatnonzero(q.any(1)), np.flatnonzero(q.any(0))
-            ws = np.s_[max(a[0] - 70, 0) : a[-1] + 71, max(b[0] - 70, 0) : b[-1] + 71]
+            n = round(70 * s)
+            ws = np.s_[max(a[0] - n, 0) : a[-1] + n + 1, max(b[0] - n, 0) : b[-1] + n + 1]
             r_, y_ = r[ws], y[ws]
-            k = whole(m[ws], None if z is None else z[ws])
+            k = whole(m[ws], None if z is None else z[ws], s)
             c: F32 = 1 - k[..., None]
-            u: F32 = c * _fill(r_, (k < 0.01).astype("f4"), (24.0, 8.0, 2.5))
+            u: F32 = c * _fill(r_, (k < 0.01).astype("f4"), (24.0, 8.0, 2.5), s)
             # r = k*her + c*behind: what is behind can never be brighter than the pixel allows
             most: F32 = np.minimum(1.0, np.maximum(r_, 0) / np.maximum(u, 1e-6))
             u = u * most.min(-1, keepdims=True)
-            tips = _blur(((k > 0.03) & (k < 0.97)).astype("f4"), 1.5)
+            tips = _blur(((k > 0.03) & (k < 0.97)).astype("f4"), 1.5, s)
             t: F32 = np.clip((tips - 0.30) / 0.25, 0, 1)[..., None]
             # among the hair tips the matte is noisy from pixel to pixel: bright water behind them would show it as dots
-            c = np.asarray(c + t * (_blur(c, 0.8)[..., None] - c), "f4")
+            c = np.asarray(c + t * (_blur(c, 0.8, s)[..., None] - c), "f4")
             o[ws] = r_ - y_[..., 3:] * u + c * y_[..., :3]
             # the finishing lights her contour by this matte: single noisy pixels in it would become a dotted line
-            mm[ws] = np.minimum(_blur(k, 1.1), np.maximum(k, 0.985))
+            mm[ws] = np.minimum(_blur(k, 1.1, s), np.maximum(k, 0.985))
     if os.path.exists(p) and os.path.getsize(p) > 14400:
         x = _load(p, h, w)
         o = o * (1 - x[..., 3:]) + x[..., :3]
@@ -194,6 +211,7 @@ def layer(f: int, frame: Frame, sid: str | None = None) -> Frame:
         return frame
     m, z = frame.matte, frame.z
     h, w = frame.rgb.shape[:2]
+    n = _zoom(w)
     x = _load(p, h, w)
     r = np.array(frame.rgb, "f4")
     if sid == "S27" and 2476 <= f <= 2487:
@@ -215,10 +233,10 @@ def layer(f: int, frame: Frame, sid: str | None = None) -> Frame:
         ls: F32 = np.log(np.clip(np.nan_to_num(np.asarray(z, "f4"), nan=1e6, posinf=1e6), 0.05, 1e6))
         # the focus lies on the globe of water, everything behind it is wide open and its depth is noise
         globe = 2329 <= f <= 2354
-        ks = np.ones((9, 9) if globe else (3, 3), "u1")
+        ks = _square(9 if globe else 3, n)
         step = ((cv2.dilate(ls, ks) - cv2.erode(ls, ks)) > (0.35 if globe else 0.06)).astype("f4")
-        e: F32 = np.clip(_blur(step, 3.0 if globe else 0.8) * 1.6, 0, 1)[..., None]
-        x = np.asarray(x * (1 - e) + _blur(x, 5.0 if globe else 0.85) * e, "f4")
+        e: F32 = np.clip(_blur(step, 3.0 if globe else 0.8, n) * 1.6, 0, 1)[..., None]
+        x = np.asarray(x * (1 - e) + _blur(x, 5.0 if globe else 0.85, n) * e, "f4")
     a = x[..., 3:]
     o = np.asarray(r * (1 - a) + x[..., :3], "f4")
     if m is None:
@@ -234,26 +252,26 @@ def layer(f: int, frame: Frame, sid: str | None = None) -> Frame:
         near = np.asarray(z_ < np.median(z_[k > 0.95]) + 2.2, "f4")
         # the tips of her hair dissolve; the matte is solid there although one looks through them, the depth knows
         # better
-        reach: F32 = np.clip(_blur(near, 2.5 if close else 1.5) * 4, 0, 1)
+        reach: F32 = np.clip(_blur(near, 2.5 if close else 1.5, n) * 4, 0, 1)
         k = _least(k, reach)
-    k = _most(k, np.clip((_blur(k, 1.6) - 0.62) / 0.20, 0, 1))
+    k = _most(k, np.clip((_blur(k, 1.6, n) - 0.62) / 0.20, 0, 1))
     v = (k < 0.01).astype("f4")
     # her matte is grainy inside dark cloth and hair (samples that end in the ink hull): solid there, soft only at
     # the outline
     hole = np.zeros_like(k)
     if near is not None and not close:
-        body: Bools = cv2.dilate((k > 0.01).astype("u1"), np.ones((31, 31), "u1")) > 0
-        hole = cv2.dilate((near * body * (k < 0.6)).astype("f4"), np.ones((3, 3), "u1"))
+        body: Bools = cv2.dilate((k > 0.01).astype("u1"), _square(31, n)) > 0
+        hole = cv2.dilate((near * body * (k < 0.6)).astype("f4"), _square(3, n))
         # a strand that covers a hundredth of a pixel has left its depth there all the same, and the layer has a
         # hole in its shape: fill it too
         v = v * (1 - hole)
     s = (24.0, 8.0, 2.5) if close else (6.0, 2.0)
-    y: F32 = _load(pb, h, w) * g if close else _fill(x, v, s)
-    b = _fill(r, v, s)
+    y: F32 = _load(pb, h, w) * g if close else _fill(x, v, s, n)
+    b = _fill(r, v, s, n)
     c = 1 - k[..., None]
     q: F32 = np.maximum(r + c * (y[..., :3] - y[..., 3:] * b), 0)
     u = c * b
-    hers = _fill(r, (k > 0.98).astype("f4"), (24.0, 8.0, 2.5))
+    hers = _fill(r, (k > 0.98).astype("f4"), (24.0, 8.0, 2.5), n)
     lo = r - k[..., None] * (2 * hers + 0.15)
     bad: Bools = ((u > r + 1e-4) | (u < lo - 1e-4)).any(-1, keepdims=True) & (c > 0.01)
     # what the pixel shows bounds what can stand behind her in it: r = k*her + c*behind. Without it single glints
@@ -262,8 +280,8 @@ def layer(f: int, frame: Frame, sid: str | None = None) -> Frame:
     if close:
         return Frame(q, m, z)
     t = np.asarray(np.clip(k / 0.03, 0, 1) * np.clip((1 - k) / 0.06, 0, 1), "f4")
-    t = _most(t, np.clip(_blur(t, 1.0) * 1.5 - 0.35, 0, 1) * (k > 0.02))
-    t = _most(t, np.clip(_blur(hole * (k < 0.6), 0.8) * 1.3, 0, 1))
+    t = _most(t, np.clip(_blur(t, 1.0, n) * 1.5 - 0.35, 0, 1) * (k > 0.02))
+    t = _most(t, np.clip(_blur(hole * (k < 0.6), 0.8, n) * 1.3, 0, 1))
     w3 = t[..., None]
     return Frame(np.asarray(o * (1 - w3) + q * w3, "f4"), np.asarray(mm * (1 - t) + m * t, "f4"), z)
 
@@ -293,7 +311,8 @@ def tame(f: int, frame: Frame) -> Frame:
     y0, x0 = int(0.68 * h), int(0.50 * w)
     a = np.asarray(rgb[y0:, x0:], "f4")
     ls: F32 = np.log2(np.maximum(a @ np.array([0.2126, 0.7152, 0.0722], "f4"), 1e-4))
-    b = cv2.bilateralFilter(ls, 29, 1.3, 10)
+    n = _zoom(w)
+    b = cv2.bilateralFilter(ls, odd(29 * n), 1.3, 10 * n)
     b0 = np.log2(0.045)
     d: F64 = np.minimum(0, (b0 + 0.07 * (b - b0)) - b)
     e = (

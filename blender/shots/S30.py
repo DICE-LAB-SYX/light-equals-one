@@ -28,6 +28,7 @@ from common.bl import lamp, put, scene, scene_cycles, setup, tree
 from common.kinds import Vec, xyz
 from common.paths import PYTHON
 from common.say import say
+from common.size import WIDTH
 
 import bpy
 from mathutils import Quaternion, Vector
@@ -38,8 +39,6 @@ type Pre = Callable[[int], None]
 
 S: Final[Shot] = Shot("S30", pull.F0, pull.F1, full=True, spp=64)
 A_: Final[list[str]] = opus_lib.args()
-# width of the picture; FILM_W=2560 or 3840 for a larger one
-WIDTH: Final[int] = int(os.environ.get("FILM_W", "1920"))
 
 # ================================================================= level A: the city
 # metres, origin = the floor under her feet
@@ -243,7 +242,8 @@ def build_c(sc: bpy.types.Scene, frames: list[int]) -> Pre:
         big = f >= 3018
         sc.render.resolution_x, sc.render.resolution_y = (3840, 2160) if big else (rw, rh)
         q = sc.render.resolution_percentage / 100
-        p.resize(int(5760 * max(q, 0.34)) if big else 3840, int(3240 * max(q, 0.34)) if big else 2160)
+        fine = big or WIDTH > 1920
+        p.resize(int(5760 * max(q, 0.34)) if fine else 3840, int(3240 * max(q, 0.34)) if fine else 2160)
         k = pull.ss(3010, 3038.6, f)
         w = pull.page_width(f) * pull.over(f)
         p.look(

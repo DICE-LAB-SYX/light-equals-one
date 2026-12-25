@@ -7,6 +7,7 @@ import math
 from typing import Final, NamedTuple, final
 
 from common.kinds import F32, F64, Bools, Floats, Records
+from common.size import odd
 
 import cv2
 import moderngl
@@ -209,9 +210,9 @@ FSD: Final[str] = (
     + VIEW
     + LIGHT
     + """in vec2 c; flat in vec4 k; flat in vec3 W; flat in vec2 ax; flat in float tw; layout(location=0) out vec4 o0; layout(location=1) out vec4 o1; uniform float spark;
-void main(){ float an=atan(c.y,c.x),d=length(c)*(1.+(1.-ss(.3,.8,k.w))*ss(1.2,3.,k.y)*(.26+.15*sin(an*2.+tw*61.)+.10*sin(an*3.+tw*97.)+.05*sin(an*5.+tw*131.))); if(d>1.+1./k.y||k.z<slab.x||k.z>slab.y) discard; /* the long factor in d: a clump of water is no ball */ ivec2 tp=clamp(ivec2(gl_FragCoord.xy+zjit*max(1.,k.y*.75)),ivec2(0),textureSize(Z,0)-1); if(mir<=0.){ if(k.z>texelFetch(Z,tp,0).r) discard; } else if(behind(W)) discard;
+void main(){ float ry=k.y*px.x*1920.,an=atan(c.y,c.x),d=length(c)*(1.+(1.-ss(.3,.8,k.w))*ss(1.2,3.,ry)*(.26+.15*sin(an*2.+tw*61.)+.10*sin(an*3.+tw*97.)+.05*sin(an*5.+tw*131.))); if(d>1.+1./k.y||k.z<slab.x||k.z>slab.y) discard; /* the long factor in d: a clump of water is no ball */ ivec2 tp=clamp(ivec2(gl_FragCoord.xy+zjit*max(1.,k.y*.75)),ivec2(0),textureSize(Z,0)-1); if(mir<=0.){ if(k.z>texelFetch(Z,tp,0).r) discard; } else if(behind(W)) discard;
  float cv=clamp((1.-d)*k.y+.5,0.,1.),sh=shade(vec3(W.xy,abs(W.z))); vec3 V=normalize(eye-W); vec4 R=vec4(inverse(mat3(VM))[0],0.),U=vec4(inverse(mat3(VM))[1],0.); vec2 s=c.x*ax+c.y*vec2(-ax.y,ax.x); s.y=-s.y; float soft=ss(.35,.9,k.w); vec3 col=vec3(0); int M=k.y<2.5||soft>.5?5:1; for(int i=0;i<M;i++){ vec2 g=M==1?s:vec2(cos(float(i)*2.4),sin(float(i)*2.4))*sqrt((float(i)+.5)/5.)*.96; float l=min(dot(g,g),.985); vec3 n=normalize(R.xyz*g.x+U.xyz*g.y+V*sqrt(1.-l)); col+=rod(n,V,2.5); } col/=float(M);
- float cs=dot(-V,sun),ph=min(.80*hg(cs,.74)+.20*hg(cs,.25),7.); col+=S_col*sh*(ph*spark+envk.z)*mix(1.,.30,ss(1.3,3.5,k.y)*(1.-soft)); vec3 rr=h3(ivec3(int(k.w*0.+W.x*0.)+int(floor(tw*4096.)),11,2)); col+=glint*soft*min(k.y*k.y/140.,1.3)*(.015+pow(rr.x,8.))*(.65+.35*sin(rr.y*6.28+rr.z*3.)); float al=k.x*cv*mix(1.,.88+.30*ss(.60,.97,d),soft*ss(3.,8.,k.y)); float hz=(1.-exp(-k.z/envk.y))*.8; col=mix(col,textureLod(plate,gl_FragCoord.xy*px,5.).rgb,hz); o0=vec4(col,1.)*al; o1=vec4(k.z,0.,0.,1.)*al; }"""
+ float cs=dot(-V,sun),ph=min(.80*hg(cs,.74)+.20*hg(cs,.25),7.); col+=S_col*sh*(ph*spark+envk.z)*mix(1.,.30,ss(1.3,3.5,ry)*(1.-soft)); vec3 rr=h3(ivec3(int(k.w*0.+W.x*0.)+int(floor(tw*4096.)),11,2)); col+=glint*soft*min(ry*ry/140.,1.3)*(.015+pow(rr.x,8.))*(.65+.35*sin(rr.y*6.28+rr.z*3.)); float al=k.x*cv*mix(1.,.88+.30*ss(.60,.97,d),soft*ss(3.,8.,ry)); float hz=(1.-exp(-k.z/envk.y))*.8; col=mix(col,textureLod(plate,gl_FragCoord.xy*px,5.).rgb,hz); o0=vec4(col,1.)*al; o1=vec4(k.z,0.,0.,1.)*al; }"""
 )
 VSK: Final[str] = (
     LIB
@@ -607,7 +608,7 @@ class Splash:
         mirror: bool = False,
         moments: int | None = None,
         fstop: float = 0.0,
-        big: float = 60.0,
+        big: float = 60.0,  # for a picture 1920 wide
         spark: float = 0.5,
         least: float = 0.62,
         only: str | None = None,
@@ -664,7 +665,7 @@ class Splash:
         coc = self.cam.blur(self.f, fstop)[0] if fstop else 0.0
         focus = self.cam.blur(self.f, 1.0)[1]
         self.drop.set(
-            Fp=self.fp, coc=coc, focus=focus, least=least, big=float(big), spark=float(spark), own_=float(own)
+            Fp=self.fp, coc=coc, focus=focus, least=least, big=big * max(1.0, self.width / 1920), spark=float(spark), own_=float(own)
         )
         self.strand.set(Fp=self.fp, coc=coc, focus=focus, M=sm, first=0)
         self.plate.use(0)
@@ -870,21 +871,23 @@ def scene_depth(z: Floats, m: F32, rate: float = 0.0145, soft: float = 0.0) -> F
     if not ok.any():
         return np.full_like(z, 1e9)
     n, d = nearest(z, ok)
-    fr = cv2.boxFilter(ok.astype("f4"), -1, (7, 7))
-    on = (fr > 0.5 * np.exp(-rate * np.minimum(n, 150.0))) & (d < 8)
-    w = 2 * int(min(1.2 * soft, 14)) + 1
+    k = max(1.0, z.shape[1] / 1920)
+    fr = cv2.boxFilter(ok.astype("f4"), -1, (odd(7 * k), odd(7 * k)))
+    on = (fr > 0.5 * np.exp(-rate * np.minimum(n, 150.0))) & (d < 8 * k)
+    w = 2 * int(min(1.2 * soft, 14 * k)) + 1
     on = cv2.boxFilter(on.astype("f4"), -1, (w, w)) > 0.5 if w >= 7 else on
     q = np.where(on, n, 1e9).astype("f4")
     q = cv2.medianBlur(cv2.medianBlur(q, 5), 5)
     if (m > 0.004).any():
-        h = cv2.dilate((m > 0.004).astype("u1"), np.ones((9, 9), "u1")) > 0
+        h = cv2.dilate((m > 0.004).astype("u1"), np.ones((odd(9 * k), odd(9 * k)), "u1")) > 0
         q = np.where(h, nearest(q, ~h)[0], q)
     return q
 
 def clean(pic: Floats, k: F32) -> F32:
     """the picture without her: what stands beside her goes on behind her"""
     r = np.asarray(pic, "f4")
-    h = cv2.dilate((k > 0.004).astype("u1"), np.ones((7, 7), "u1")) > 0
+    s = max(1, r.shape[1] // 1920)
+    h = cv2.dilate((k > 0.004).astype("u1"), np.ones((odd(7 * s), odd(7 * s)), "u1")) > 0
     v = (~h).astype("f4")
 
     def up(q: F32) -> F32:
@@ -897,9 +900,9 @@ def clean(pic: Floats, k: F32) -> F32:
         a, b = cv2.GaussianBlur(a, (0, 0), sigma), up(cv2.GaussianBlur(b, (0, 0), sigma))
         return up(a) / np.maximum(b, 1e-4)[..., None], np.clip(b * 6, 0, 1)[..., None]
 
-    es = beside(8, 7.0)[0]
+    es = beside(8 * s, 7.0)[0]
     for n, sigma in ((4, 5.0), (2, 3.0)):
-        e, t = beside(n, sigma)
+        e, t = beside(n * s, sigma)
         es = es * (1 - t) + e * t
     return np.where(h[..., None], es, r).astype("f4", copy=False)
 

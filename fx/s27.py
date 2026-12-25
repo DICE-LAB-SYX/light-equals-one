@@ -10,6 +10,7 @@ from typing import Final, final
 from common.kinds import F32, F64
 from common.opts import opt
 from common.say import say
+from common.size import PERCENT
 from fx import froth, gate, plan11, plan27, veil
 from fx.core import Cam, Canvas, Drops, Light, R, Shine, read_zb, read_zc, times, write_exr
 from fx.s11 import Air, Emit, Puffs, Rain, Spot, blown, churn, lens_drops, near_step, nrm, splashed
@@ -484,7 +485,7 @@ def spray(c: str, fr: set[int], pct: int, n: float, prev: str, out: str) -> None
             )
         if q.heavy:
             beads(q.heavy, g)
-            c_.draw(q.heavy.drops, lt, sun, replace(shine, amb=1.4, gain=1.25, rmax=40.0, fi=0.1, fo=0.05))
+            c_.draw(q.heavy.drops, lt, sun, replace(shine, amb=1.4, gain=1.25, rmax=40.0 * pct / 100, fi=0.1, fo=0.05))
         near_step(q.near, g, cam, box=(6.0, 6.0, 3.0) if close else (9.0, 9.0, 4.5), v=q.flow)
         glass = replace(
             shine,
@@ -492,7 +493,7 @@ def spray(c: str, fr: set[int], pct: int, n: float, prev: str, out: str) -> None
             amb=1.3,
             fstop=2.8 if close else 2.2,
             focus=1.1 if close else 11.0,
-            rmax=60.0,
+            rmax=60.0 * pct / 100,
             fi=0.1,
             fo=0.05,
             taper=1.0,
@@ -513,7 +514,7 @@ def main(argv: list[str]) -> None:
         spray(
             c=c,
             fr={int(x) for x in opt(argv, "--only", "").split(",")} if "--only" in argv else set(range(a, b + 1)),
-            pct=opt(argv, "--pct", 100),
+            pct=opt(argv, "--pct", PERCENT),
             n=opt(argv, "--n", 1.0),
             prev=opt(argv, "--prev", ""),
             out=opt(argv, "--out", "") or R + "/shots/S27/fx",

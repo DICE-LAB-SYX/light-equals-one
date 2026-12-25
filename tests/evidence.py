@@ -22,6 +22,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Final, NamedTuple, final
 
+from common import size
 from common.kinds import F32, F64, U8, Bools, Complexes, Floats, Ints
 from tests.clock import BEAT, FPS, FRAMES, OFFSET
 from tests.records import (
@@ -69,7 +70,7 @@ if TYPE_CHECKING:
 
 TESTS: Final[Path] = Path(__file__).resolve().parent
 ROOT: Final[Path] = Path(os.environ.get("OPUS_ROOT") or TESTS.parent).resolve()
-FILM: Final[Path] = Path(os.environ.get("FILM") or ROOT / "out" / "light-equals-one_1080p.mp4").resolve()
+FILM: Final[Path] = (ROOT / size.FILM).resolve()
 BGM: Final[Path] = Path(os.environ.get("BGM") or ROOT / "audio" / "bgm.m4a").resolve()
 CACHE: Final[Path] = Path(os.environ.get("OPUS_CACHE") or TESTS / ".cache")
 CACHE.mkdir(parents=True, exist_ok=True)

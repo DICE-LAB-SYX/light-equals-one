@@ -12,6 +12,7 @@ from typing import Final, NamedTuple
 
 from common.paths import ROOT
 from common.say import say
+from common.size import WIDTH
 
 R: Final[str] = ROOT
 PACKAGES: Final[tuple[str, ...]] = (
@@ -97,6 +98,8 @@ def signature(script: str) -> tuple[str, str]:
     def h(paths: Iterable[str]) -> str:
         # no hash: the heroine before she is built
         lines = [f"{p[len(R) :]}={_of(p) if os.path.exists(p) else ''}" for p in paths]
+        if WIDTH != 1920:
+            lines.append(f"width={WIDTH}")
         return hashlib.md5("|".join(lines).encode()).hexdigest()[:12]
 
     return h([*f, HER]), h([p for p in f if "/char/" not in p])

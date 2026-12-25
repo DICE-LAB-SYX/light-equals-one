@@ -10,6 +10,7 @@ from typing import Final, NamedTuple
 from common.kinds import F32, F64
 from common.opts import opt
 from common.say import say
+from common.size import PERCENT
 from fx import gate
 from fx.core import (
     DEV,
@@ -423,7 +424,7 @@ def lines(
             xb=q.cx + b[0] / zb * q.focal - 0.5,
             yb=q.cy - b[1] / zb * q.focal - 0.5,
             zb=zb,
-            r=wp.clamp(wp.sqrt(r * r + bl * bl), 0.75, 40.0),
+            r=wp.clamp(wp.sqrt(r * r + bl * bl), 0.75, 40.0 * wp.max(float(q.width) / 1920.0, 1.0)),
             w=3.14159 * r * r * al * thick / float(n),
             col=col,
             sa=float(m) / float(n),
@@ -588,11 +589,12 @@ def _film(
     if ea[2] > 0.0 and eb[2] > 0.0:
         return
     trav = wp.length(vec2(ea[0] / za - eb[0] / zb, ea[1] / za - eb[1] / zb)) * q.focal
-    if trav > 12.0:
-        few = wp.min(80.0 / trav, 1.0)
+    zoom = wp.max(float(q.width) / 1920.0, 1.0)
+    if trav > 12.0 * zoom:
+        few = wp.min(80.0 * zoom / trav, 1.0)
         if wp.randf(st) > few:
             return
-        n = wp.clamp(int(trav / 24.0) + 1, 1, 64)
+        n = wp.clamp(int(trav / (24.0 * zoom)) + 1, 1, 64)
         fa = wp.max(nv, 0.10) * area * q.focal * q.focal
         for k in range(n):
             a_ = at(vm, q, p, vel, float(k) / float(n))
@@ -614,15 +616,15 @@ def _film(
                 xb=q.cx + b_[0] / yb * q.focal - 0.5,
                 yb=q.cy - b_[1] / yb * q.focal - 0.5,
                 zb=yb,
-                r=wp.clamp(wp.sqrt(pz) * 0.55, 0.75, 3.2),
-                w=al * wp.min(pz, 60.0) / (float(n) * few),
+                r=wp.clamp(wp.sqrt(pz) * 0.55, 0.75, 3.2 * zoom),
+                w=al * wp.min(pz, 60.0 * zoom * zoom) / (float(n) * few),
                 col=col,
                 sa=float(k) / float(n),
                 sb=float(k + 1) / float(n),
             )
         return
     px = area * wp.max(nv, 0.10) * q.focal * q.focal / (zm * zm)
-    sz = wp.clamp(wp.sqrt(px) * 0.55, 0.75, 3.2)
+    sz = wp.clamp(wp.sqrt(px) * 0.55, 0.75, 3.2 * zoom)
     m = wp.clamp(int(trav / (sz * 2.0)) + 1, 1, 12)
     inv = 1.0 / float(m)
     jt = wp.randf(st)
@@ -641,14 +643,14 @@ def _film(
         x = q.cx + e[0] / z * q.focal - 0.5
         yy = q.cy - e[1] / z * q.focal - 0.5
         pz = area * wp.max(nv, 0.10) * q.focal * q.focal / (z * z)
-        if x < -4.0 or yy < -4.0 or x > float(q.width) + 4.0 or yy > float(q.height) + 4.0:
+        if x < -8.0 or yy < -8.0 or x > float(q.width) + 8.0 or yy > float(q.height) + 8.0:
             continue
         kz = wp.clamp(wp.log(z / q.z0) * q.lz, 0.0, float(gs.shape[2] - 1))
         tc = gs[wp.clamp(int(yy) // q.dv, 0, gs.shape[0] - 1), wp.clamp(int(x) // q.dv, 0, gs.shape[1] - 1), int(kz)]
-        rs = wp.clamp(wp.sqrt(pz) * 0.55, 0.75, 3.2)
+        rs = wp.clamp(wp.sqrt(pz) * 0.55, 0.75, 3.2 * zoom)
         rr = int(wp.ceil(rs))
         nrm = 1.0 / (rs * rs * 1.0472)
-        hw = al * wp.min(pz, 60.0) * nrm * tc * inv
+        hw = al * wp.min(pz, 60.0 * zoom * zoom) * nrm * tc * inv
         for ys in range(int(wp.floor(yy)) - rr + 1, int(wp.floor(yy)) + rr + 1):
             if ys < 0 or ys >= q.height:
                 continue
@@ -1080,7 +1082,7 @@ def stats(light: Light) -> None:
     )
 
 def main(argv: list[str]) -> None:
-    pct = opt(argv, "--pct", 100)
+    pct = opt(argv, "--pct", PERCENT)
     ns = opt(argv, "--n", 1.0)
     w, h = round(1920 * pct / 100), round(1080 * pct / 100)
     cam = Cam.read(f"{R}/shots/S24/cam.json", w, h, shutter=0.30)

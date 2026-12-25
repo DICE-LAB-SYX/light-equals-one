@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,7 +23,9 @@ class Command:
     run: Callable[[list[str]], int]
 
 def _call(*args: str) -> int:
-    return subprocess.run(args, check=False, cwd=ROOT).returncode
+    """--4k is no word of the scripts: they read the width of the picture from the environment"""
+    env = {**os.environ, "FILM_W": "3840"} if "--4k" in args else None
+    return subprocess.run([a for a in args if a != "--4k"], check=False, cwd=ROOT, env=env).returncode
 
 def _script(module: str) -> Callable[[list[str]], int]:
     return lambda args: _call(paths.PYTHON, "-m", module, *args)
@@ -89,7 +92,7 @@ COMMANDS: Final[tuple[Command, ...]] = (
     ),
     Command(
         "render",
-        "[--only S07,S16] [--no-finish]",
+        "[--4k] [--only S07,S16] [--no-finish]",
         "prepare, render, finish, encode, test",
         _script("tools.render_film"),
     ),

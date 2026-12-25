@@ -635,6 +635,7 @@ def _draw(
     # still: only a drop that hardly moves shows the bright rim of the lens; along a streak the rims would stand there
     # like a string of rings
     still = 1.0 - wp.smoothstep(0.35, 1.4, trav / wp.max(wp.min(rm, q.rmax), 1.0))
+    zoom = wp.max(float(q.width) / 1920.0, 1.0)
     for m in range(n):
         s_ = (float(m) + jt) * inv
         vi = wp.clamp(s_ * float(nv) - 0.5, 0.0, float(nv - 1))
@@ -698,7 +699,7 @@ def _draw(
                         f_ = f_ * f_ * 3.0
                     else:
                         f_ = wp.clamp(rad + 0.5 - d, 0.0, 1.0) * (
-                            1.0 + 0.5 * still * wp.smoothstep(0.55, 0.98, d / rad) * wp.smoothstep(2.0, 5.0, rad)
+                            1.0 + 0.5 * still * wp.smoothstep(0.55, 0.98, d / rad) * wp.smoothstep(2.0, 5.0, rad / zoom)
                         )
                     ww = dens * f_ * vz
                     if ww > 0.0:
@@ -761,6 +762,7 @@ class Canvas:
         self.height: int = cam.height
         self.near: float = near
         self.lz: float = (slices - 1) / math.log(far / near)
+        dv *= max(1, cam.width // 1920)
         self.dv: int = dv
         self.grid: wp.array3d[float] = wp.zeros(
             (self.height // dv + 1, self.width // dv + 1, slices), dtype=float, device=DEV
@@ -979,7 +981,7 @@ def read_zb(path: str, width: int | None = None, height: int | None = None) -> F
     z, m = _depth(path)
     q: F32 = median_filter(z, 5)
     if m is not None and (m > 0.004).any():
-        h = binary_dilation(m > 0.004, iterations=4)
+        h = binary_dilation(m > 0.004, iterations=4 * max(1, m.shape[1] // 1920))
         i = distance_transform_edt(h, return_distances=False, return_indices=True)
         q = q[tuple(i)]
     return _fit(q, width, height)

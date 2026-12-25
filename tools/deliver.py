@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Final, final
 
-from common import programs
+from common import programs, size
 from common.paths import ROOT
 from common.say import say
 
@@ -17,7 +17,7 @@ PICTURE: Final[str] = R + "/out/video_master.mkv"
 MUSIC: Final[str] = programs.MUSIC
 MASTER: Final[str] = R + "/out/light-equals-one_master.mp4"
 SHARE: Final[str] = R + "/out/light-equals-one_share.mp4"
-FILM: Final[str] = os.path.join(R, os.environ.get("FILM") or "out/light-equals-one_1080p.mp4").replace("\\", "/")
+FILM: Final[str] = os.path.join(R, size.FILM).replace("\\", "/")
 # music: untouched except for the 62.5 ms start offset (bar 1 lands on frame 24), one constant gain for headroom,
 # silence to the last frame
 SOUND: Final[str] = "adelay=62.5:all=1,volume={gain:.2f}dB,apad,atrim=0:134.125,aresample=48000:resampler=soxr"
