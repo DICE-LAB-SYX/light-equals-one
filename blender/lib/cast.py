@@ -37,5 +37,11 @@ def load(kind: str | None = None) -> bpy.types.Object:
             rig = o
     if rig is None:
         raise ValueError(f"{path} holds no heroine")
+    # shots measure her in the state in which she is rendered (S08: where her soles meet the ground); the file itself
+    # keeps what a view without a scene camera must not show switched off (char/build.py realtime)
+    for o in c.objects:
+        for m in o.modifiers:
+            if m.name in ("Drawn", "Push"):
+                m.show_viewport = True
     say("CAST", os.path.basename(path), len(c.objects), "objects")
     return rig

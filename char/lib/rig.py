@@ -7,7 +7,26 @@ import math
 from typing import Final, NamedTuple, final
 
 from char.lib.catmull import smooth_path as smooth_path
-from common.bl import Domain, Kind, Layer, exact, fill, find, layer, layer_of, mesh, pose, read, scene
+from common.bl import (
+    Domain,
+    Kind,
+    Layer,
+    exact,
+    fill,
+    find,
+    geometry_group,
+    layer,
+    layer_of,
+    mesh,
+    nodes_modifier,
+    plug,
+    pose,
+    put,
+    read,
+    refresh,
+    scene,
+    setup,
+)
 from common.kinds import F32, F64, Floats, Ints, Point, Row, xyz
 
 import bpy
@@ -308,7 +327,11 @@ class Ctx:
         # rest position and rest normal: threads, slubs and patches of tone hang on them (toon.finish_group)
         for o in self.objs:
             me = mesh(o)
-            for k, v in (("rest", _points(me)), ("rn", _normals(me))):
+            at, up = _points(me), _normals(me)
+            if find(me.attributes, "flat"):
+                read(layer_of(me, "flat").data, "vector", at)
+                up = point_normals(at, me)
+            for k, v in (("rest", at), ("rn", up)):
                 _named(me, k, "FLOAT_VECTOR", "POINT").data.foreach_set("vector", v)
         # 1/radius of every place on her skin (toon group: red light reaches further round a finger than round a cheek)
         for o in self.objs:
@@ -317,8 +340,10 @@ class Ctx:
                 _named(me, "kap", "FLOAT", "POINT").data.foreach_set("value", _roundness(me))
         for skin in self.mesh_w:
             _bind(skin, rig)
+        dense(self.objs)
         toon.finish_all()
         toon.bind_head(rig)
+        two_views(self.objs)
         rig["chains"] = [c.name for c in self.chains.values()]
         attach(rig, self.chains.values())
         for run in self.after:
@@ -403,6 +428,8 @@ def _bind(skin: Skin, rig: bpy.types.Object) -> None:
             for i, x in zip(idx, w, strict=True):
                 g.add([int(i)], float(x), "ADD")
     o.parent = rig
+    if drawn := mesh(o).has_custom_normals:
+        drawn_normals(o)
     m = exact(o.modifiers.new("Armature", "ARMATURE"), bpy.types.ArmatureModifier)
     m.object = rig
     m.use_deform_preserve_volume = False
@@ -414,7 +441,7 @@ def _bind(skin: Skin, rig: bpy.types.Object) -> None:
         d.uv_smooth = "PRESERVE_BOUNDARIES"
         d.use_limit_surface = False
         d.show_viewport = False
-        d.use_custom_normals = bool(mesh(o).has_custom_normals)
+        d.use_custom_normals = drawn
     if not skin.outline:
         return
     if tw is not None:
@@ -429,11 +456,111 @@ def _bind(skin: Skin, rig: bpy.types.Object) -> None:
             line = "face"
     toon.outline(o, skin.outline, "_line" if tw is not None else None, line, push=push_of(o.name))
 
+DENSE: Final[tuple[str, ...]] = (
+    "hair_braid",
+    "hair_tight",
+    "hair_inner",
+    "hair_mid",
+    "hair_front",
+    "hair_fringe",
+    "hair_wisp",
+    "hair_cap",
+    "neck",
+)
+
+def dense(objs: Iterable[bpy.types.Object]) -> None:
+    """these keep the subdivision that every render gives them in their own mesh: round outlines in the solid view
+    too, and the same picture"""
+    these = [o for o in objs if o.name in DENSE and find(o.modifiers, "Fine")]
+    seen = {m: m.show_viewport for o in these for m in o.modifiers}
+    for m in seen:
+        m.show_viewport = m.name == "Fine"
+        if isinstance(m, bpy.types.SubsurfModifier) and m.name == "Fine":
+            m.levels = m.render_levels
+    refresh()
+    dg = bpy.context.evaluated_depsgraph_get()
+    fine = [
+        bpy.data.meshes.new_from_object(o.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg) for o in these
+    ]
+    for o, me in zip(these, fine, strict=True):
+        old = mesh(o)
+        name = old.name
+        o.data = me
+        bpy.data.meshes.remove(old)
+        me.name = name
+        o.modifiers.remove(o.modifiers["Fine"])
+    for m, on in seen.items():
+        if m.name != "Fine":
+            m.show_viewport = on
+
+def point_normals(p: F32, me: bpy.types.Mesh) -> F32:
+    """normals of a mesh whose points lie at p (x, y, z of one after the other)"""
+    k = exact(me.copy(), bpy.types.Mesh)
+    fill(k.vertices, "co", p)
+    k.update()
+    r = _normals(k)
+    bpy.data.meshes.remove(k)
+    return r
+
+def drawn_normals(o: bpy.types.Object) -> None:
+    """The normals the drawing is lit with (a face without nose and eyes, calm hands) come from a modifier instead of
+    the mesh: the mesh itself keeps the normals of its real form, which is what the solid view shows."""
+    me = mesh(o)
+    q = np.empty(len(me.loops) * 3, np.float32)
+    read(me.corner_normals, "vector", q)
+    fill(layer(me, "dn", "FLOAT_VECTOR", "CORNER").data, "vector", q)
+    me.attributes.remove(me.attributes["custom_normal"])
+    # the drawn face lies on a calm canvas, not on the sculpture (head.canvas)
+    _ = nodes_modifier(o, _drawn_group(flat=find(me.attributes, "flat") is not None), "Drawn")
+
+def _drawn_group(flat: bool) -> bpy.types.NodeTree:
+    name = "OpusDrawnFlat" if flat else "OpusDrawn"
+    if old := find(bpy.data.node_groups, name):
+        return old
+    g = geometry_group(name)
+    _ = plug(g, "Geometry", "NodeSocketGeometry")
+    _ = plug(g, "Geometry", "NodeSocketGeometry", "OUTPUT")
+    gi, go = g.nodes.new("NodeGroupInput"), g.nodes.new("NodeGroupOutput")
+    a = setup(g.nodes.new("GeometryNodeInputNamedAttribute"), data_type="FLOAT_VECTOR")
+    put(a.inputs[0], "dn")
+    n = setup(g.nodes.new("GeometryNodeSetMeshNormal"), mode="TANGENT_SPACE", domain="CORNER")
+    form = gi.outputs[0]
+    if flat:
+        c = setup(g.nodes.new("GeometryNodeInputNamedAttribute"), data_type="FLOAT_VECTOR")
+        put(c.inputs[0], "flat")
+        p = g.nodes.new("GeometryNodeSetPosition")
+        _ = g.links.new(form, p.inputs["Geometry"])
+        _ = g.links.new(c.outputs[0], p.inputs["Position"])
+        form = p.outputs[0]
+    _ = g.links.new(form, n.inputs[0])
+    _ = g.links.new(a.outputs[0], next(i for i in n.inputs if i.type == "VECTOR"))
+    # tells the material that the mesh has them now
+    on = setup(g.nodes.new("GeometryNodeStoreNamedAttribute"), data_type="FLOAT", domain="POINT")
+    put(on.inputs["Name"], "drawn")
+    put(next(i for i in on.inputs if i.name == "Value" and i.type == "VALUE"), 1.0)
+    _ = g.links.new(n.outputs[0], on.inputs["Geometry"])
+    _ = g.links.new(on.outputs[0], go.inputs[0])
+    return g
+
+def two_views(objs: Sequence[bpy.types.Object]) -> None:
+    """The live view (material preview) shows her drawn, the solid view shows the bare meshes, without any switch: in
+    the solid view the colour of a material is its display colour, and what is only a line has none at all. The
+    modifier `Drawn` works in renders only; in the live view the face takes its normals from the attribute
+    (face.live_normal)."""
+    for m in {m for o in objs for m in mesh(o).materials if m}:
+        line = m.name.startswith(("LINE", "HAIR_INK")) or m.name == "skin"  # skin: the caster inside her head
+        m.diffuse_color = (0.8, 0.8, 0.8, 0.0 if line else 1.0)
+    for o in objs:
+        for m in o.modifiers:
+            if m.name == "Drawn":
+                m.show_viewport = False
+
 # metres the ink hull moves back from the camera: lines inside a mass of hair or folds thin out, contours stay
 PUSH: Final[tuple[tuple[str, float], ...]] = (
     ("hair_fringe", 0.0030),
     ("hair_tight", 0.0025),
     ("hair_braid", 0.0015),
+    ("hair_front", 0.0015),
     ("hair", 0.0080),
     ("head", 0.0),
     ("hand", 0.0),

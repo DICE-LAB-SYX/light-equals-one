@@ -37,11 +37,46 @@ def build(modules: Sequence[str] = ORDER) -> tuple[Ctx, bpy.types.Object]:
     r = ctx.finish()
     return ctx, r
 
+def realtime() -> None:
+    """the saved file opens drawn, in real time (EEVEE): engine, colours, light and the 3D views; her shape, materials
+    and renders stay as they are. Any view switched to solid shows the bare meshes (rig.two_views)."""
+    s = scene()
+    s.render.engine = "BLENDER_EEVEE"
+    # the colours she was drawn in, as in every tool of the film
+    _ = setup(s.view_settings, view_transform="Standard")
+    for screen in bpy.data.screens:
+        for area in screen.areas:
+            if isinstance(space := area.spaces.active, bpy.types.SpaceView3D):
+                _show(space, drawn=screen.name in ("Layout", "Animation", "Shading"))
+    for o in s.objects:
+        for m in o.modifiers:
+            # it moves the ink away from the scene camera; without one it would push ink over the cloth
+            if isinstance(m, bpy.types.NodesModifier) and m.node_group and m.node_group.name == "OpusPush":
+                m.show_viewport = False
+
+def _show(space: bpy.types.SpaceView3D, drawn: bool) -> None:
+    """drawn: the view shows her as she is rendered; modelling, sculpting, UV and painting keep the solid view"""
+    shading = space.shading
+    shading.color_type = "MATERIAL"  # what is only a line has no colour there
+    shading.show_object_outline = False  # it would still go round the ink that one does not see
+    space.clip_start = 0.01
+    over = space.overlay  # hundreds of bones would lie over the picture
+    over.show_bones = over.show_relationship_lines = over.show_object_origins = over.show_extras = False
+    if not drawn:
+        return
+    # Blender turns RENDERED into SOLID when it opens a file. MATERIAL stays, and with light and world of the scene it
+    # is the same picture
+    shading.type = "MATERIAL"
+    shading.use_scene_lights = shading.use_scene_world = True
+    if (view := space.region_3d) and view.view_perspective != "CAMERA":
+        view.view_perspective = "PERSP"
+        view.view_location, view.view_distance = Vector((0, 0, 0.87)), 3.6
+        view.view_rotation = Vector((-0.35, -0.93, 0.04)).normalized().to_track_quat("Z", "Y")
+
 @final
 class View(NamedTuple):
     """An orthographic picture: direction of the camera seen from her, middle, height in metres, width by height, and
-    the
-    part of the sheet that shows the same."""
+    the part of the sheet that shows the same."""
 
     direction: Point
     centre: Point
@@ -179,6 +214,7 @@ def main() -> None:
     if opt.views:
         _ = shoot(opt.views.split(","), opt.out, opt.px, opt.spp)
     if opt.save:
+        realtime()
         # absolute paths: the file may be copied and still finds its textures
         _ = bpy.ops.file.make_paths_absolute()
         _ = bpy.ops.wm.save_as_mainfile(filepath=opt.save, relative_remap=False)
