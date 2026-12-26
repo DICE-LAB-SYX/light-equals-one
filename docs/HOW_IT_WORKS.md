@@ -56,6 +56,8 @@ uv run film her
 
 结果存为 `char/claude.blend`。也可以从 Releases 下载 `heroine.blend`，改名放到这里，直接预览镜头；`film render` 仍会从代码重新生成一次。几何、贴图、骨骼、表情都由代码生成，第一次还会画出布料和皮肤的贴图。
 
+顶部的「表情 Expressions」标签页里有一个下拉框，可以切换 17 种表情，不需要运行脚本（`char/lib/expressions.py`，加表情就在列表里加一行）。镜头载入人物时会把它卸下。
+
 文件打开时是实时渲染（`char/build.py` 的 `realtime`）。视图切到实体模式就是灰模，不需要开关：描边在那里不显示，网格用的是真实形体的法线（`char/lib/rig.py` 的 `two_views`）。
 
 | 文件 | 作用 |
@@ -64,6 +66,7 @@ uv run film her
 | `char/lib/toon.py` | 三渲二着色和描边 |
 | `char/lib/facedraw.py` | 眼、嘴、眉的画法（skia） |
 | `char/lib/face.py` | 逐帧画成贴图，并在 Blender 里播放 |
+| `char/lib/expressions.py` | 模型文件里的表情菜单 |
 | `char/lib/anim.py`、`gait.py`、`life.py` | 动作引擎、步态、呼吸和细微晃动 |
 | `char/lib/dyn.py`、`dyn_core.c` | 头发、裙摆、飘带的解算 |
 

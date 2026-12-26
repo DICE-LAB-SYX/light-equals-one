@@ -171,6 +171,11 @@ class _Rendered[T](Protocol):
 class _Given(Protocol):
     value: Setting
 
+class _Overriding(Protocol):
+    def temp_override(
+        self, *, window: bpy.types.Window, workspace: bpy.types.WorkSpace, screen: bpy.types.Screen
+    ) -> AbstractContextManager[object]: ...
+
 def put(socket: bpy.types.NodeSocket, value: Setting) -> None:
     """Set the value a socket has while nothing is linked to it."""
     cast(_Valued, cast(object, socket)).default_value = value
@@ -413,6 +418,13 @@ def cycles_preferences() -> CyclesPreferences:
     if (preferences := bpy.context.preferences) is None:
         raise RuntimeError("Blender has no preferences")
     return cast(CyclesPreferences, cast(object, preferences.addons["cycles"].preferences))
+
+def standing_in(window: bpy.types.Window, workspace: bpy.types.WorkSpace) -> AbstractContextManager[object]:
+    """Let operators work on a workspace as if it were the one in the window."""
+    import bpy
+
+    context = cast(_Overriding, cast(object, bpy.context))
+    return context.temp_override(window=window, workspace=workspace, screen=workspace.screens[0])
 
 def scene_cycles(scene: bpy.types.Scene) -> CyclesScene:
     return cast(_Rendered[CyclesScene], cast(object, scene)).cycles

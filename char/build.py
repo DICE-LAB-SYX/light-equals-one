@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Final, NamedTuple, Protocol, cast, final
 
+from char.lib import expressions
 from char.lib.rig import Ctx
 from common.bl import mesh, scene, scene_cycles, setup, skeleton
 from common.kinds import F64, Bools, Point
@@ -46,8 +47,13 @@ def realtime() -> None:
     _ = setup(s.view_settings, view_transform="Standard")
     for screen in bpy.data.screens:
         for area in screen.areas:
-            if isinstance(space := area.spaces.active, bpy.types.SpaceView3D):
-                _show(space, drawn=screen.name in ("Layout", "Animation", "Shading"))
+            space = area.spaces.active
+            if isinstance(space, bpy.types.SpaceView3D):
+                _show(space, drawn=screen.name in ("Layout", "Animation", "Shading", expressions.NAME))
+                if screen.name == expressions.NAME:
+                    _close_up(space)
+            elif isinstance(space, bpy.types.SpaceProperties) and screen.name == expressions.NAME:
+                space.context = "MODIFIER"  # there the menu lies
     for o in s.objects:
         for m in o.modifiers:
             # it moves the ink away from the scene camera; without one it would push ink over the cloth
@@ -72,6 +78,13 @@ def _show(space: bpy.types.SpaceView3D, drawn: bool) -> None:
         view.view_perspective = "PERSP"
         view.view_location, view.view_distance = Vector((0, 0, 0.87)), 3.6
         view.view_rotation = Vector((-0.35, -0.93, 0.04)).normalized().to_track_quat("Z", "Y")
+
+def _close_up(space: bpy.types.SpaceView3D) -> None:
+    """her face alone, nothing drawn over it"""
+    space.overlay.show_overlays = space.show_gizmo = False
+    if view := space.region_3d:
+        view.view_location, view.view_distance = Vector((0, 0, 1.555)), 0.40
+        view.view_rotation = Vector((-0.12, -1, 0.02)).to_track_quat("Z", "Y")
 
 @final
 class View(NamedTuple):
@@ -214,6 +227,7 @@ def main() -> None:
     if opt.views:
         _ = shoot(opt.views.split(","), opt.out, opt.px, opt.spp)
     if opt.save:
+        _ = expressions.install()
         realtime()
         # absolute paths: the file may be copied and still finds its textures
         _ = bpy.ops.file.make_paths_absolute()

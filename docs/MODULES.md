@@ -1328,6 +1328,16 @@ only; in a fast spin the skirt opens to a wide bell. The inner loops are C (dyn_
 gain.py: Gain, factors on damping, stiffness and weight of a group of chains, for a shot whose cloth has to behave differently.
 ```
 
+### expressions.py
+
+```text
+The menu of 17 expressions in the saved model: an object with a drop-down list in the modifier tab, and a tab of its own with the face close up. It works without scripts, which Blender does not run in a file from somebody else.
+Every expression is one picture painted by facedraw.py. Together they are the tiles of one image, which can be packed into the .blend; the menu moves the texture coordinates of face and lashes on to a tile and closes the lids.
+
+    expressions.install()          # char/build.py does it before it saves
+    expressions.release()          # takes it out again; blender/lib/cast.py calls it, a shot plays its own face
+```
+
 ### face.py
 
 ```text

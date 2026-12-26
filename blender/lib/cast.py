@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from typing import Final
 
-from char.lib import toon
+from char.lib import expressions, toon
 from common.bl import brought, find, library, scene
 from common.paths import ROOT
 from common.say import say
@@ -37,6 +37,7 @@ def load(kind: str | None = None) -> bpy.types.Object:
             rig = o
     if rig is None:
         raise ValueError(f"{path} holds no heroine")
+    expressions.release()  # the menu is for looking at her file, a shot plays its own face
     # shots measure her in the state in which she is rendered (S08: where her soles meet the ground); the file itself
     # keeps what a view without a scene camera must not show switched off (char/build.py realtime)
     for o in c.objects:
