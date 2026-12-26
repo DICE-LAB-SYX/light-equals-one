@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 import math
 from typing import Final, Literal, final, overload
 
+from common.drawing import skia
 from common.kinds import F64, U8, Row
 
 import numpy as np
-import skia
 
 # a point of the drawing in mm, or a pair of numbers along a stroke
 type Place = tuple[float, float]

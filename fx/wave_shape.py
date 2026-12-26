@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Final
 
 from common.kinds import F64, Ints
-from common.paths import ROOT
 
 import numpy as np
 
@@ -120,29 +119,3 @@ def curve(ps: F64, u: F64) -> F64:
 
     a, b, c, d = g(i - 1), g(i), g(i + 1), g(i + 2)
     return 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - 3 * c + d - a) * t**3)
-
-def picture() -> None:
-    """the section at nine stages, to look at"""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(1, 1, figsize=(18, 6.5))
-    u = np.linspace(0, 19, 1200)
-    for k, s in enumerate(np.linspace(0, 1, 9)):
-        p = at_stage(float(s))
-        q = curve(p, u)
-        colour = plt.cm.viridis(k / 8)
-        _ = ax.plot(q[:, 0], q[:, 1], color=colour, lw=2, label=f"{s:.2f}")
-        _ = ax.plot(p[:, 0], p[:, 1], ".", color=colour, ms=5)
-    _ = ax.set_xlim(-2, 2.6)
-    _ = ax.set_ylim(-0.1, 1.1)
-    ax.set_aspect("equal")
-    ax.grid(alpha=0.3)
-    _ = ax.legend()
-    fig.tight_layout()
-    fig.savefig(f"{ROOT}/cache/look/wave_shape.png", dpi=65)
-
-if __name__ == "__main__":
-    picture()

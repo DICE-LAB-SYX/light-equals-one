@@ -3,13 +3,13 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import math
-from typing import Final, Literal, NamedTuple
+from typing import Final, Literal, NamedTuple, Protocol, cast
 
 from blender.shots.crowd_body import Stuff, frame_to
-from common.kinds import F64, Floats, Ints, Point, Row
+from common.kinds import F32, F64, Floats, Ints, Point, Row
+from common.untyped import module
 
 import numpy as np
-from skimage.measure import marching_cubes
 
 type Kind = Literal["man", "woman", "old", "child"]
 type Hair = Literal["short", "cap", "bun", "long", "wisps"]
@@ -83,6 +83,9 @@ def wob(ps: F64, f: float, seed: int = 0) -> F64:
         o = o + np.sin(ps @ k + r.uniform(0, 6.28))
     return o / 4.2
 
+class _Measure(Protocol):
+    def marching_cubes(self, volume: F32, level: float) -> tuple[F32, Ints, F32, F32]: ...
+
 def mesh(fn: Field, lo: Point, hi: Point, res: float, fix: int = 2) -> Skin:
     """surface of a distance field, its triangles look outwards"""
     low = row(*lo)
@@ -91,7 +94,7 @@ def mesh(fn: Field, lo: Point, hi: Point, res: float, fix: int = 2) -> Skin:
     gs: F64 = np.stack(np.meshgrid(*ax, indexing="ij"), -1)
     ds = fn(gs)
     ds = np.pad(ds, 1, constant_values=res)
-    v0, f, _, _ = marching_cubes(ds.astype(np.float32), 0.0)
+    v0, f, _normals, _values = cast(_Measure, module("skimage.measure")).marching_cubes(ds.astype(np.float32), 0.0)
     v: F64 = low + (v0 - 1) * res
     for _ in range(fix):
         e = res * 0.25

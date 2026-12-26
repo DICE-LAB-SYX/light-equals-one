@@ -4,12 +4,12 @@ from dataclasses import replace
 import math
 from typing import NamedTuple, final
 
+from common import exr, gl
 from common.kinds import F32, F64, U8, Floats
 from comp import styles
 from comp.options import Drawing, Finish, Pair, Quad, Rgb
 from comp.shaders import PROGRAMS, VS
 
-import OpenEXR
 import moderngl
 import numpy as np
 
@@ -92,7 +92,7 @@ class Engine:
 
     def _add(self, name: str, fragment: str) -> None:
         self.programs[name] = self.c.program(vertex_shader=VS, fragment_shader=fragment)
-        self.arrays[name] = self.c.vertex_array(self.programs[name], [(self.vb, "2f", "p")])
+        self.arrays[name] = gl.vertex_array(self.c, self.programs[name], [(self.vb, "2f", "p")])
 
     def tex(self, key: str, w: int, h: int, n: int = 4, dt: str = "f2") -> Target:
         k = (key, w, h, n, dt)
@@ -123,9 +123,9 @@ class Engine:
         ls: list[moderngl.Texture] = []
         prev = t0
         for i in range(n):
-            w, h = max(2, prev.size[0] // 2), max(2, prev.size[1] // 2)
+            w, h = max(2, prev.width // 2), max(2, prev.height // 2)
             t, f = self.tex(f"{key}{i}", w, h)
-            self.run("down4", f, {"t": prev}, px=(1 / prev.size[0], 1 / prev.size[1]))
+            self.run("down4", f, {"t": prev}, px=gl.pixel(prev))
             ls.append(t)
             prev = t
         return ls
@@ -462,12 +462,12 @@ class Engine:
         lv: list[moderngl.Texture] = []
         prev = cur
         for i in range(7 + round(math.log2(self.width / 1920) + 0.4)):
-            t, f = self.tex(f"d{i}", max(2, prev.size[0] // 2), max(2, prev.size[1] // 2))
+            t, f = self.tex(f"d{i}", max(2, prev.width // 2), max(2, prev.height // 2))
             self.run(
                 prog="down",
                 dst=f,
                 binds={"t": prev},
-                px=(1 / prev.size[0], 1 / prev.size[1]),
+                px=gl.pixel(prev),
                 first=int(i == 0),
                 thr=thr,
                 knee=p.bloom_knee,
@@ -492,12 +492,12 @@ class Engine:
         up = lv[-1]
         wu = share(ns - 1)
         for i in range(ns - 2, -1, -1):
-            t, f = self.tex(f"u{i}", *lv[i].size)
+            t, f = self.tex(f"u{i}", lv[i].width, lv[i].height)
             self.run(
                 prog="up",
                 dst=f,
                 binds={"t": up, "b": lv[i]},
-                px=(1 / up.size[0], 1 / up.size[1]),
+                px=gl.pixel(up),
                 r=1.0,
                 w=share(i),
                 wt=wu,
@@ -517,7 +517,7 @@ class Engine:
                 prog="down",
                 dst=f1,
                 binds={"t": t},
-                px=(1 / t.size[0], 1 / t.size[1]),
+                px=gl.pixel(t),
                 first=int(i == 0),
                 thr=thr,
                 knee=0.6,
@@ -526,23 +526,21 @@ class Engine:
             t = t1
         for i, step in enumerate((1.0, 5.0, 25.0)):
             t1, f1 = self.tex(f"k{i % 2}h", ws // 4, hs // 4)
-            self.run("streak", f1, {"t": t}, px=(1 / t.size[0], 1 / t.size[1]), st=x * step, at=length ** (1 / x))
+            self.run("streak", f1, {"t": t}, px=gl.pixel(t), st=x * step, at=length ** (1 / x))
             t = t1
         return t
 
 def read_exr(path: str) -> Frame:
     """Blender 5.3 writes one EXR part per pass."""
-    ch: dict[str, OpenEXR.Channel] = {}
-    for part in OpenEXR.File(path, separate_channels=True).parts:
-        ch.update(part.channels)
+    ch = exr.separate(path)
 
     def find(*ends: str) -> F32 | None:
-        return next((np.asarray(ch[n].pixels, "f4") for end in ends for n in ch if n.endswith(end)), None)
+        return next((np.asarray(ch[n], "f4") for end in ends for n in ch if n.endswith(end)), None)
 
     r, g, b = find("Combined.R"), find("Combined.G"), find("Combined.B")
     if r is None or g is None or b is None:
-        r, g, b = (np.asarray(ch[n].pixels, "f4") for n in "RGB")
-    m = next((np.asarray(c.pixels, "f4") for n, c in ch.items() if ".char" in n), None)
+        r, g, b = (np.asarray(ch[n], "f4") for n in "RGB")
+    m = next((np.asarray(c, "f4") for n, c in ch.items() if ".char" in n), None)
     return Frame(
         rgb=np.nan_to_num(np.stack([r, g, b], -1), posinf=1e4),
         matte=None if m is None else np.clip(np.nan_to_num(m), 0, 1),

@@ -34,6 +34,13 @@ def signature(function: Function, *, bound: bool) -> Signature:
     names = [argument.arg for argument in (*function.args.posonlyargs, *function.args.args)]
     return Signature(tuple(names[1:] if bound else names), len(function.args.posonlyargs))
 
+def declares(node: ast.AST) -> bool:
+    """A function whose body is `...` describes one that lives in another library, under the name it has there."""
+    if not isinstance(node, ast.FunctionDef) or len(node.body) != 1:
+        return False
+    only = node.body[0]
+    return isinstance(only, ast.Expr) and isinstance(only.value, ast.Constant) and only.value.value is ...
+
 def load(path: Path) -> Module:
     text = path.read_text(encoding="utf-8")
     module = Module(path.relative_to(ROOT).as_posix(), ast.parse(text), text.split("\n"))
@@ -69,9 +76,11 @@ class Checker:
                 self.note(number, "a comment that silences a checker")
         for node in self.module.tree.body:
             self.constant(node)
+        given = {part for node in ast.walk(self.module.tree) if declares(node) for part in ast.walk(node)}
         for node in ast.walk(self.module.tree):
             self.statement(node)
-            self.name(node)
+            if node not in given:
+                self.name(node)
             if isinstance(node, ast.Call):
                 self.call(node)
         return sorted(self.found)
@@ -97,6 +106,8 @@ class Checker:
                 blank += 1
             if blank == 0 and any(ast.unparse(decorator) == "overload" for decorator in after.decorator_list):
                 continue  # the variants of one function stand close together
+            if blank == 0 and declares(before) and declares(after):
+                continue
             if blank == 0 and isinstance(before, ast.FunctionDef) and before.name == after.name:
                 continue
             wanted = 2 if isinstance(before, (ast.Import, ast.ImportFrom)) else 1

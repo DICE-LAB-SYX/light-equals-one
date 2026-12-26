@@ -11,8 +11,8 @@ from typing import Final, final
 
 from common.say import say
 
+import librosa
 import numpy as np
-import soundfile
 
 MODEL: Final[str] = "htdemucs_ft"
 CUDA: Final[str] = "https://download.pytorch.org/whl/cu128"
@@ -45,7 +45,7 @@ def main(q: Options) -> int:
         for stem in STEMS:
             path = f"{q.out}/{stem}.wav"
             _ = shutil.move(f"{work}/{MODEL}/{stem}.wav", path)
-            sound, _ = soundfile.read(path, dtype="float32")
+            sound, _ = librosa.load(path, sr=None, mono=False)
             say(stem, float(np.abs(sound).max()))
     return 0
 

@@ -27,6 +27,37 @@ say(): one line on the standard output, at once.
 
 ```text
 Names for the types that come up everywhere: arrays (F64, F32, U8 ...), points and directions as Blender and numpy both take them.
+f32(), like(): what cv2 hands back, with the kind of number that it really has.
+```
+
+### exr.py
+
+```text
+Reading and writing EXR files: every channel by itself, or RGB and RGBA in one array.
+```
+
+### gpu.py, warp_types.py
+
+```text
+gpu.py hands out NVIDIA Warp. warp_types.py says what the kernels use of it, for the type checker only: Warp's own types do not know v[0], a[i, j] or i, j = tid().
+```
+
+### drawing.py, skia_types.py
+
+```text
+drawing.py hands out skia-python. skia_types.py says what the film uses of it, for the type checker only: skia-python has no types.
+```
+
+### gl.py
+
+```text
+The few calls of moderngl whose types are left open.
+```
+
+### untyped.py
+
+```text
+module(): loads a library without types; the caller names what it uses of it with a Protocol.
 ```
 
 ### bl.py

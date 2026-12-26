@@ -20,10 +20,11 @@ import sys
 import tempfile
 import threading
 import time
-from typing import TYPE_CHECKING, Final, NamedTuple, final
+from typing import Final, Literal, NamedTuple, Protocol, cast, final, overload
 
-from common import size
-from common.kinds import F32, F64, U8, Bools, Complexes, Floats, Ints
+from common import exr, size
+from common.kinds import F32, F64, U8, Bools, Complexes, Floats, Ints, f32, like
+from common.untyped import module
 from tests.clock import BEAT, FPS, FRAMES, OFFSET
 from tests.records import (
     Areas,
@@ -59,14 +60,10 @@ from tests.records import (
     Worlds,
 )
 
-import OpenEXR
 import cv2
 import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import butter, fftconvolve, sosfiltfilt
-
-if TYPE_CHECKING:
-    from rapidocr_onnxruntime import Found, RapidOCR
 
 TESTS: Final[Path] = Path(__file__).resolve().parent
 ROOT: Final[Path] = Path(os.environ.get("OPUS_ROOT") or TESTS.parent).resolve()
@@ -619,20 +616,35 @@ def _lines(film: list[list[Piece]], tiny: float) -> list[Line]:
     return out
 
 # ------------------------------------------------------------------------------ words: read from the finished picture
+# a piece of text with its place in the picture: four corners, the words, how sure it is
+type Found = tuple[list[list[float]], str, float]
+
+class Reader(Protocol):
+    """What it read, None if nothing, and the seconds each step took."""
+
+    @overload
+    def __call__(self, img_content: U8) -> tuple[list[Found] | None, list[float] | None]: ...
+    @overload
+    def __call__(
+        self, img_content: U8, *, use_det: Literal[False], use_cls: bool, use_rec: bool
+    ) -> tuple[list[tuple[str, float]] | None, list[float] | None]: ...
+
+class _Readers(Protocol):
+    def RapidOCR(self, *, intra_op_num_threads: int, inter_op_num_threads: int) -> Reader: ...
+
 @final
 class Eyes(threading.local):
     """every thread has its own"""
 
-    reader: RapidOCR | None = None
+    reader: Reader | None = None
 
 EYES: Final[Eyes] = Eyes()
 
-def eyes() -> RapidOCR:
+def eyes() -> Reader:
     if EYES.reader is None:
         _ = os.environ.setdefault("OMP_NUM_THREADS", "3")
-        from rapidocr_onnxruntime import RapidOCR
-
-        EYES.reader = RapidOCR(intra_op_num_threads=3, inter_op_num_threads=1)
+        library = cast(_Readers, module("rapidocr_onnxruntime"))
+        EYES.reader = library.RapidOCR(intra_op_num_threads=3, inter_op_num_threads=1)
     return EYES.reader
 
 def read_line(img: U8 | None) -> str:
@@ -641,17 +653,17 @@ def read_line(img: U8 | None) -> str:
         return ""
     a = img.astype("f4")
     lo, hi = np.percentile(a, 1), max(np.percentile(a, 99.7), np.percentile(a, 1) + 8)
-    a = np.clip((a - lo) / (hi - lo) * 255, 0, 255).astype("u1")
+    a = np.asarray(np.clip((a - lo) / (hi - lo) * 255, 0, 255), np.uint8)
     k = 64 / a.shape[0]
-    a = cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
-    a = cv2.copyMakeBorder(a, 6, 6, 24, 24, cv2.BORDER_REPLICATE)
+    a = like(cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC), a)
+    a = like(cv2.copyMakeBorder(a, 6, 6, 24, 24, cv2.BORDER_REPLICATE), a)
     r, _seconds = eyes()(np.repeat(a[..., None], 3, 2), use_det=False, use_cls=False, use_rec=True)
     return " ".join(x[0] for x in r) if r else ""
 
 def _found(img: U8) -> tuple[U8, list[Found]]:
     """the picture at the size it is read in, and every piece of text in it"""
     k = 1920 / img.shape[1]
-    a = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 0.99 else img
+    a = like(cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), img) if k < 0.99 else img
     r, _seconds = eyes()(np.repeat(a[..., None], 3, 2))
     return a, r or []
 
@@ -992,22 +1004,20 @@ def exr_pixels(path: Path) -> Pixels:
     """is every number finite, how bright does it get, and a thumbnail to compare with the finished film"""
     bad = 0
     rgb: dict[str, NDArray[np.float16 | np.float32 | np.uint32]] = {}
-    for p in OpenEXR.File(str(path), separate_channels=True).parts:
-        for name, c in p.channels.items():
-            if "Noisy" in name:
-                continue
-            a = np.asarray(c.pixels)
-            bad += int(a.size - np.isfinite(a).sum())
-            if name.split(".")[-1] in "RGB" and ("Combined" in name or "." not in name):
-                rgb[name[-1]] = a
+    for name, a in exr.separate(str(path)).items():
+        if "Noisy" in name:
+            continue
+        bad += int(a.size - np.isfinite(a).sum())
+        if name.split(".")[-1] in "RGB" and ("Combined" in name or "." not in name):
+            rgb[name[-1]] = a
     if len(rgb) < 3:
         return Pixels(bad=bad)
     r, g, b = (k * rgb[c].astype("f4") for c, k in zip("RGB", LUMA, strict=True))
     y = np.nan_to_num(0 + r + g + b, nan=0, posinf=0, neginf=0)
     size = 96, max(1, round(96 * y.shape[0] / y.shape[1]))
-    thumb = cv2.resize(np.log1p(8 * np.clip(y, 0, 1e4)), size, interpolation=cv2.INTER_AREA)
+    thumb = f32(cv2.resize(f32(np.log1p(8 * np.clip(y, 0, 1e4))), size, interpolation=cv2.INTER_AREA))
     top = max(np.nanmax(np.where(np.isfinite(c), c, 0)) for c in rgb.values())
-    return Pixels(bad=bad, top=float(top), thumb=thumb.astype("f4"))
+    return Pixels(bad=bad, top=float(top), thumb=thumb)
 
 def where_is(f: int) -> Path | None:
     """file that supplies film frame f: shots/<shot>/<frame>.exr, or a part of the shot such as shots/S27a/"""
@@ -1361,7 +1371,7 @@ def attacks(x: F32, a: int, b: int, least: float = 0.35) -> list[int]:
 def lab(rgb: Floats | U8) -> tuple[Floats, Floats, Floats]:
     """display RGB 0..255 -> lightness, chroma, hue in degrees (CIE Lab)"""
     q = rgb.reshape(-1, rgb.shape[-2], 3).astype("f4") / 255
-    v = cv2.cvtColor(q, cv2.COLOR_RGB2LAB).reshape(rgb.shape)
+    v = f32(cv2.cvtColor(q, cv2.COLOR_RGB2LAB)).reshape(rgb.shape)
     return v[..., 0], np.hypot(v[..., 1], v[..., 2]), np.degrees(np.arctan2(v[..., 2], v[..., 1])) % 360
 
 def tint(sl: slice[int, int, None], step: int = 1) -> tuple[Floats, Floats, Floats]:
@@ -1453,7 +1463,7 @@ def areas() -> Areas:
     v: Floats = _cells() @ LUMA
 
     def tile(size: tuple[int, int]) -> Ints:
-        smooth = [cv2.blur(q.astype("f4"), size, borderType=cv2.BORDER_REFLECT) for q in v]
+        smooth = [f32(cv2.blur(f32(q), size, borderType=cv2.BORDER_REFLECT)) for q in v]
         return np.abs(turns(np.stack(smooth)))
 
     return Areas(
@@ -1498,14 +1508,13 @@ def matte(f: int) -> F32:
     (channel char)"""
     if (q := where_is(f)) is None:
         raise Missing(f"there is no render for frame {f}")
-    for p in OpenEXR.File(str(q), separate_channels=True).parts:
-        for n, c in p.channels.items():
-            if ".char" in n:
-                m = np.nan_to_num(np.asarray(c.pixels, "f4")).clip(0, 1)
-                h = round(480 * m.shape[0] / m.shape[1])
-                out = np.zeros((270, 480), "f4")
-                out[(270 - h) // 2 : (270 - h) // 2 + h] = cv2.resize(m, (480, h), interpolation=cv2.INTER_AREA)
-                return out
+    for n, c in exr.separate(str(q)).items():
+        if ".char" in n:
+            m = np.nan_to_num(np.asarray(c, "f4")).clip(0, 1)
+            h = round(480 * m.shape[0] / m.shape[1])
+            out = np.zeros((270, 480), "f4")
+            out[(270 - h) // 2 : (270 - h) // 2 + h] = cv2.resize(m, (480, h), interpolation=cv2.INTER_AREA)
+            return out
     raise Missing(f"the render of frame {f} does not know where she stands")
 
 def oranges(f: int) -> list[Patch]:
@@ -1513,7 +1522,8 @@ def oranges(f: int) -> list[Patch]:
     y, u, v = mid(f).astype("f4")
     _light, c, h = lab(np.clip(yuv2rgb(y, u, v), 0, 255)[None])
     m = (c[0] > max(45, 0.62 * np.percentile(c[0], 99.9))) & (h[0] > 20) & (h[0] < 80)
-    n, _labels, st, at = cv2.connectedComponentsWithStats(m.astype("u1"))
+    n, _labels, stats, centres = cv2.connectedComponentsWithStats(np.asarray(m, np.uint8))
+    st, at = np.asarray(stats, np.int32), np.asarray(centres, np.float64)
     return [Patch(at[k][0] / SH, at[k][1] / SH, st[k][4] / m.size) for k in range(1, n) if st[k][4] > 1e-4 * m.size]
 
 def petal_path(a: int, land: int, b: int) -> dict[int, Patch | None]:
@@ -1561,13 +1571,9 @@ def rays(f: int) -> tuple[int, float]:
 
 def _circles(s: Floats, at: Heart, step: int = 1) -> Circles:
     r = np.arange(4, at.reach, dtype="f4")[:, None]
-    v = cv2.remap(
-        s,
-        np.float32(at.x) + r * np.sin(CIRCLE[::step]),
-        np.float32(at.y) - r * np.cos(CIRCLE[::step]),
-        cv2.INTER_LINEAR,
-        borderValue=0,
-    )
+    x = np.float32(at.x) + r * np.sin(CIRCLE[::step])
+    y = np.float32(at.y) - r * np.cos(CIRCLE[::step])
+    v = like(cv2.remap(s, x, y, cv2.INTER_LINEAR, borderValue=0), s)
     fs: Complexes = np.fft.rfft(v, axis=1) * 2 / v.shape[1]
     fs[:, :5] = 0
     p = np.abs(fs) ** 2

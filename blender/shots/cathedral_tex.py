@@ -6,11 +6,10 @@ import sys
 from typing import Final
 
 from blender.shots.once import once
+from common.drawing import skia
 from common.kinds import U8
 from common.paths import ROOT
 from common.say import say
-
-import skia
 
 D: Final[str] = ROOT + "/blender/shots/_cache/cathedral"
 WHITE: Final[int] = 0xFFFFFFFF

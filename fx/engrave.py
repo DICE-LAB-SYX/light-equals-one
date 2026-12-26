@@ -12,7 +12,8 @@ import sys
 import time
 from typing import Final, final
 
-from common.kinds import F32, F64, U8, Bools, Floats
+from common import exr
+from common.kinds import F32, F64, U8, Bools, Floats, f32
 from common.opts import opt
 from common.paths import PYTHON
 from common.say import say
@@ -23,13 +24,13 @@ from fx.plan11 import ss
 # all of this runs on the processor: the graphics card stays free for other jobs, so wave.py gets a core without the
 # queue
 os.environ["FX_DEVICE"] = "cpu"
+from common.gpu import wp
 from fx.core import DEV, R, mat44, vec3, vec4, write_exr
 from fx.wave import Breaker, Skin, Water, stand
 
 import cv2
 import numpy as np
 from numpy.typing import NDArray
-import warp as wp
 
 # the size the lines are measured in, and how many dots of the drawing lie on one of its pixels
 W: Final[int] = 1920
@@ -154,7 +155,7 @@ def grad(a: Floats, ok: Bools) -> F32:
         return np.minimum(d, np.roll(d, -1, ax))
 
     g = np.hypot(step(0), step(1)) * SS
-    return cv2.blur(np.minimum(g, 60.0).astype("f4"), (5, 5))
+    return f32(cv2.blur(np.minimum(g, 60.0).astype("f4"), (5, 5)))
 
 def lines(ph: Floats, g: Floats, gap: float, wide: float | F64, l0: float = 1.0) -> Bools:
     """a line on every l0*2^k of the phase ph; k follows the scale g (phase per pixel) so that lines stand `gap`
@@ -458,13 +459,10 @@ class Print:
                 _ = cv2.ellipse(a_all, o, (ax[0] + int(1.5 * SS), ax[1] + int(1.5 * SS)), an, 0, 360, 1, -1)
                 _ = cv2.ellipse(a_all, o, ax, an, 0, 360, 0, -1)
         ink = a_all.astype(bool) | (contour(edge(sea, ~sea), 2.4) & (np.abs(dy) < 0.5 * rs) & (yn > 0.5))
-        return 1.0 - cv2.resize(ink.astype("f4"), (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
+        return 1.0 - f32(cv2.resize(f32(ink), (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA))
 
 def matte(path: str) -> F32:
-    import OpenEXR
-
-    parts = OpenEXR.File(path, separate_channels=True).parts
-    a = next(np.asarray(c.pixels, "f4") for p in parts for n, c in p.channels.items() if ".char" in n)
+    a = next(np.asarray(c, "f4") for n, c in exr.separate(path).items() if ".char" in n)
     return np.clip(np.nan_to_num(a), 0, 1)
 
 def signature() -> str:

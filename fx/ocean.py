@@ -9,7 +9,8 @@ import sys
 import time
 from typing import Final, NamedTuple, final
 
-from common.kinds import F32, F64, Complexes, Floats
+from common import exr
+from common.kinds import F32, F64, Complexes, Floats, f32
 from common.paths import ROOT
 from common.say import say
 
@@ -42,14 +43,9 @@ def folder() -> str:
 def extra(name: str) -> str:
     return f"{folder()}/{name}_{hashlib.md5(_src()[-1].encode()).hexdigest()[:6]}.exr"
 
-def exr(path: str, a: Floats) -> None:
-    import OpenEXR
-
+def save(path: str, a: Floats) -> None:
     t = path + f".{os.getpid()}.tmp.exr"
-    OpenEXR.File(
-        {"compression": OpenEXR.ZIPS_COMPRESSION, "type": OpenEXR.scanlineimage},
-        {"RGBA": np.ascontiguousarray(a[::-1].astype(np.float16))},
-    ).write(t)
+    exr.write(t, {"RGBA": np.ascontiguousarray(a[::-1].astype(np.float16))}, "ZIPS")
     os.replace(t, path)  # row 0 of `a` is y=0: Blender counts rows from the bottom
 
 def grid(n: int, length: float) -> tuple[F64, F64, F64]:
@@ -178,17 +174,17 @@ class Tile:
             return np.pad(a.astype("f4"), p, "wrap")
 
         xp, yp = pad(xs * k), pad(ys * k)
-        ax, ay = gx.copy(), gy.copy()
+        ax, ay = f32(gx.copy()), f32(gy.copy())
 
         def w(a: F32) -> F32:
             return (np.mod(a, self.cells) + p).astype("f4")
 
         for _i in range(n):
             ax, ay = (
-                gx - remap(xp, w(ax), w(ay), INTER_LINEAR),
-                gy - remap(yp, w(ax), w(ay), INTER_LINEAR),
+                gx - f32(remap(xp, w(ax), w(ay), INTER_LINEAR)),
+                gy - f32(remap(yp, w(ax), w(ay), INTER_LINEAR)),
             )
-        return [remap(pad(q), w(ax), w(ay), INTER_CUBIC) for q in fields]
+        return [f32(remap(pad(q), w(ax), w(ay), INTER_CUBIC)) for q in fields]
 
     def slope(self, z: Floats, cut: float = 0.0) -> tuple[F64, F64]:
         from scipy import fft
@@ -225,7 +221,7 @@ def tile_a(d: str) -> None:
             continue
         ze, fe = ts.euler(x, y, (z, fo))
         sx, sy = ts.slope(ze, 0.10)
-        exr(f"{d}/a_{i:03d}.exr", np.stack([sx, sy, ze, np.clip(fe, 0, 1)], -1))
+        save(f"{d}/a_{i:03d}.exr", np.stack([sx, sy, ze, np.clip(fe, 0, 1)], -1))
         if i % 60 == 0:
             say(
                 "A",
@@ -252,7 +248,7 @@ def tile_b(d: str) -> None:
 
     def up(a: F64) -> F32:
         big = cv2.resize(np.pad(a.astype("f4"), 1, "wrap"), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        return big[2:-2, 2:-2]
+        return f32(big[2:-2, 2:-2])
 
     for i in range(NF):
         z, x, y, _j = ts.at(i)
@@ -280,7 +276,7 @@ def tile_b(d: str) -> None:
         cs = gaussian_filter(cs.reshape(m, m), 1.0, mode="wrap")
         cs = cs.reshape(NB, 2, NB, 2).mean((1, 3))
         cs /= cs.mean()
-        exr(f"{d}/b_{i:03d}.exr", np.stack([sx, sy, ze, np.clip(cs, 0, 8) / 4], -1))
+        save(f"{d}/b_{i:03d}.exr", np.stack([sx, sy, ze, np.clip(cs, 0, 8) / 4], -1))
         if i % 60 == 0:
             say(
                 "B",
@@ -338,7 +334,7 @@ def lace() -> None:
         + pnoise(NL, 6, 41) * 0.09
     )
     f = equal(net(NL, 44, 51, 0.42, 16) * 0.60 + net(NL, 120, 61, 0.40, 40) * 0.32 + pnoise(NL, 20, 71) * 0.08)
-    exr(extra("lace"), np.stack([c, f, equal(pnoise(NL, 6, 81, 5)), np.ones_like(c)], -1))
+    save(extra("lace"), np.stack([c, f, equal(pnoise(NL, 6, 81, 5)), np.ones_like(c)], -1))
     say("lace")
 
 def wake(u: float = 4.6, length: float = 9.0, bs: float = 2.6) -> None:
@@ -402,7 +398,7 @@ def wake(u: float = 4.6, length: float = 9.0, bs: float = 2.6) -> None:
     )
     e = ss(0, 8, xs - xs.min()) * ss(0, 9, WAKE_W / 2 - np.abs(ys))
     o = np.stack([sx * e, sy * e, foam * e, arm * e], -1)
-    exr(extra("wake"), cv2.resize(o.astype("f4"), (1536, 768), interpolation=cv2.INTER_AREA))
+    save(extra("wake"), f32(cv2.resize(o.astype("f4"), (1536, 768), interpolation=cv2.INTER_AREA)))
     say("wake")
 
 def main(force: bool = False) -> str:

@@ -10,7 +10,8 @@ import time
 from typing import TYPE_CHECKING, Final, NamedTuple, final
 
 from blender.shots.cloud_kit import Detail, Heads, Veil
-from common.kinds import F32, F64, Floats, Point, Row, xyz
+from common import exr
+from common.kinds import F32, F64, Floats, Point, Row, f32, like, xyz
 from common.opts import opt
 from common.paths import ROOT
 from common.say import say
@@ -564,7 +565,7 @@ def planes(x: F32, cov: F32, t: Floats, ppd: float, q: Tone) -> Floats:
     hs, ws = max(1, h // s), max(1, w // s)
 
     def small(a: Floats) -> F32:
-        return cv2.resize(a.astype("f4"), (ws, hs), interpolation=cv2.INTER_AREA)
+        return f32(cv2.resize(a.astype("f4"), (ws, hs), interpolation=cv2.INTER_AREA))
 
     m = small(cov)
     v = np.log2(small(x) / np.maximum(m, 1e-3) + 0.004)
@@ -575,7 +576,7 @@ def planes(x: F32, cov: F32, t: Floats, ppd: float, q: Tone) -> Floats:
     s_all = np.zeros_like(v)
 
     def framed(a: Floats) -> Floats:
-        return cv2.copyMakeBorder(a, r, r, r, r, cv2.BORDER_REPLICATE)
+        return like(cv2.copyMakeBorder(a, r, r, r, r, cv2.BORDER_REPLICATE), a)
 
     pv, pm, pz = framed(v), framed(m), framed(z)
     for j in range(-r, r + 1):
@@ -587,8 +588,9 @@ def planes(x: F32, cov: F32, t: Floats, ppd: float, q: Tone) -> Floats:
             k = g * pm[sl] * np.exp(-(((pz[sl] - z) / 2.6) ** 2))
             ns += k * pv[sl]
             s_all += k
-    b = cv2.resize(ns / np.maximum(s_all, 1e-6), (w, h), interpolation=cv2.INTER_CUBIC)
-    near = cv2.resize(cv2.GaussianBlur(m, (0, 0), pd * q.band), (w, h), interpolation=cv2.INTER_LINEAR)
+    b = ns / np.maximum(s_all, 1e-6)
+    b = like(cv2.resize(b, (w, h), interpolation=cv2.INTER_CUBIC), b)
+    near = f32(cv2.resize(cv2.GaussianBlur(m, (0, 0), pd * q.band), (w, h), interpolation=cv2.INTER_LINEAR))
     ls = np.log2(x / np.maximum(cov, 1e-3) + 0.004)
     e = 1 - ss(0.72, 0.99, near)
     lit = ss(math.log2(q.key) - 1.2, math.log2(q.key) + 0.8, b)
@@ -722,13 +724,8 @@ def dirs(w: int, h: int, el0: float, el1: float, rows: slice | None = None) -> F
     ).astype("f4")
 
 def write(path: str, im: Floats) -> None:
-    import OpenEXR
-
     tmp = path + f".{os.getpid()}.tmp"
-    OpenEXR.File(
-        {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage},
-        {"RGB": np.ascontiguousarray(im.astype("f2"))},
-    ).write(tmp)
+    exr.write(tmp, {"RGB": np.ascontiguousarray(im.astype("f2"))})
     os.replace(tmp, path)
 
 def panorama(arr: F32, bs: F32, el0: float, el1: float) -> Floats:
@@ -755,8 +752,9 @@ def main(args: Sequence[str]) -> None:
     from blender.lib import gpuslot
 
     gpuslot.take(need=2000 if "--paint" in args else 4000)
+    from common.gpu import wp
+
     from PIL import Image
-    import warp as wp
 
     wp.init()
     t0 = time.time()

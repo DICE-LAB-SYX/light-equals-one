@@ -40,7 +40,6 @@ lint = [
 # tools/music: what the film knows about the beat; demucs runs as a program of its own (uvx)
 music = [
   "librosa>=1.1.0",
-  "soundfile>=0.14.0",
 ]
 test = [
   "pytest>=9.2.0",
@@ -108,7 +107,6 @@ ignore = [
   "RUF002", # ambiguous-unicode-character-docstring
   "RUF003", # ambiguous-unicode-character-comment
 ]
-exclude = ["**/*.pyi"]
 
 [tool.ruff.lint.per-file-ignores]
 "tools/**" = ["TID251"]
@@ -136,12 +134,13 @@ reportAny = false
 include = ["common/", "blender/", "char/", "fx/", "comp/", "tools/", "tests/"]
 exclude = [
   "**/__pycache__",
-  "**/*.pyi",
   "tools/bpylibs",
   "**/_cache",
 ]
 ignore = []
 pythonVersion = "3.13"
+venvPath = "."
+venv = ".venv"
 
 [tool.pytest.ini_options]
 addopts = "-ra"

@@ -6,7 +6,8 @@ import json
 import math
 from typing import Final, NamedTuple, final
 
-from common.kinds import F32, F64, Bools, Floats, Records
+from common import gl
+from common.kinds import F32, F64, Bools, Floats, Records, f32
 from common.size import odd
 
 import cv2
@@ -475,7 +476,7 @@ class Pass:
 
     def __init__(self, c: moderngl.Context, vert: str, frag: str) -> None:
         self.prog: moderngl.Program = c.program(vertex_shader=vert, fragment_shader=frag)
-        self.va: moderngl.VertexArray = c.vertex_array(self.prog, [])
+        self.va: moderngl.VertexArray = gl.vertex_array(c, self.prog, [])
 
     def set(self, **values: Value) -> None:
         """uniforms by name; what the shaders do not use is passed over"""
@@ -568,7 +569,7 @@ class Splash:
     def scene(self, f: int, plate: F32, z: F32, look: Lamps, cols: F32) -> None:
         """what stands behind the water: plate (H,W,3) the picture without her, z (H,W) its depth ; look: colours of
         the light ; cols: columns that shade the water, (x,y,radius,top)"""
-        _ = self.c.__enter__()
+        gl.enter(self.c)
         w, h = self.width, self.height
         self.f = f
         self.eye = self.cam.pos(f).astype(float)
@@ -796,11 +797,8 @@ class Splash:
         self.mist.va.render(self.c.TRIANGLES, vertices=3)
 
         def up(t: moderngl.Texture) -> F32:
-            return cv2.resize(
-                cv2.GaussianBlur(np.frombuffer(t.read(), "f4").reshape(h // 2, w // 2, 4), (0, 0), 1.3),
-                (w, h),
-                interpolation=cv2.INTER_LINEAR,
-            )
+            a = cv2.GaussianBlur(np.frombuffer(t.read(), "f4").reshape(h // 2, w // 2, 4), (0, 0), 1.3)
+            return f32(cv2.resize(a, (w, h), interpolation=cv2.INTER_LINEAR))
 
         return up(self.m0), up(self.m1)
 
@@ -825,7 +823,7 @@ class Splash:
         self.fo.va.render(self.c.TRIANGLES, vertices=3)
 
         def g(t: moderngl.Texture) -> F32:
-            return cv2.GaussianBlur(np.frombuffer(t.read(), "f4").reshape(h, w, 4), (0, 0), 0.7)
+            return f32(cv2.GaussianBlur(np.frombuffer(t.read(), "f4").reshape(h, w, 4), (0, 0), 0.7))
 
         return g(self.a0), g(self.a1)
 
@@ -853,10 +851,11 @@ class Splash:
 # ---------------------------------------------------------------- what a Blender frame has to offer
 def nearest(src: F32, ok: Bools) -> tuple[F32, F32]:
     """every pixel takes the value of the nearest pixel where ok"""
-    d, ls = cv2.distanceTransformWithLabels((~ok).astype("u1"), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    d, labels = cv2.distanceTransformWithLabels((~ok).astype("u1"), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    ls = np.asarray(labels, np.int32)
     t = np.zeros(int(ls.max()) + 1, np.int64)
     t[ls[ok]] = np.flatnonzero(ok)
-    return src.reshape(-1, *src.shape[2:])[t[ls]], d
+    return src.reshape(-1, *src.shape[2:])[t[ls]], f32(d)
 
 def scene_depth(z: Floats, m: F32, rate: float = 0.0145, soft: float = 0.0) -> F32:
     """depth of the scene without her and without the salt that the haze leaves in it. A sample that ends in the air
@@ -877,7 +876,7 @@ def scene_depth(z: Floats, m: F32, rate: float = 0.0145, soft: float = 0.0) -> F
     w = 2 * int(min(1.2 * soft, 14 * k)) + 1
     on = cv2.boxFilter(on.astype("f4"), -1, (w, w)) > 0.5 if w >= 7 else on
     q = np.where(on, n, 1e9).astype("f4")
-    q = cv2.medianBlur(cv2.medianBlur(q, 5), 5)
+    q = f32(cv2.medianBlur(cv2.medianBlur(q, 5), 5))
     if (m > 0.004).any():
         h = cv2.dilate((m > 0.004).astype("u1"), np.ones((odd(9 * k), odd(9 * k)), "u1")) > 0
         q = np.where(h, nearest(q, ~h)[0], q)
@@ -891,14 +890,14 @@ def clean(pic: Floats, k: F32) -> F32:
     v = (~h).astype("f4")
 
     def up(q: F32) -> F32:
-        return cv2.resize(q, (r.shape[1], r.shape[0]), interpolation=cv2.INTER_LINEAR)
+        return f32(cv2.resize(q, (r.shape[1], r.shape[0]), interpolation=cv2.INTER_LINEAR))
 
     def beside(n: int, sigma: float) -> tuple[Floats, Floats]:
         """what stands round her, blurred, and how far it can be trusted"""
         a = cv2.resize(r * v[..., None], None, fx=1 / n, fy=1 / n, interpolation=cv2.INTER_AREA)
         b = cv2.resize(v, None, fx=1 / n, fy=1 / n, interpolation=cv2.INTER_AREA)
-        a, b = cv2.GaussianBlur(a, (0, 0), sigma), up(cv2.GaussianBlur(b, (0, 0), sigma))
-        return up(a) / np.maximum(b, 1e-4)[..., None], np.clip(b * 6, 0, 1)[..., None]
+        a, b = up(f32(cv2.GaussianBlur(a, (0, 0), sigma))), up(f32(cv2.GaussianBlur(b, (0, 0), sigma)))
+        return a / np.maximum(b, 1e-4)[..., None], np.clip(b * 6, 0, 1)[..., None]
 
     es = beside(8 * s, 7.0)[0]
     for n, sigma in ((4, 5.0), (2, 3.0)):
@@ -915,7 +914,7 @@ def lens(xs: F32, r: float) -> F32:
     y, x = np.mgrid[-n : n + 1, -n : n + 1]
     d = np.hypot(x, y)
     k = np.clip(r + 0.5 - d, 0, 1) * (1 + 0.35 * np.clip((d / r - 0.55) / 0.45, 0, 1))
-    return cv2.filter2D(xs, -1, (k / k.sum()).astype("f4"), borderType=cv2.BORDER_REPLICATE)
+    return f32(cv2.filter2D(xs, -1, (k / k.sum()).astype("f4"), borderType=cv2.BORDER_REPLICATE))
 
 def over(a: F32, b: F32) -> F32:
     return (a + b * (1 - a[..., 3:])).astype("f4", copy=False)

@@ -8,11 +8,11 @@ from typing import Final, NamedTuple, final
 
 from blender.shots.cloud_kit import Cells, Detail, Four, Veil
 from blender.shots.empire_cumulus import vec2, vec3
+from common.gpu import wp
 from common.kinds import F32, F64, U8, Bools, Floats, Ints, Point, Row
 from common.say import say
 
 import numpy as np
-import warp as wp
 
 wp.config.quiet = True
 # voxels along the edge of a brick, and with the border that the card reads between two bricks
@@ -710,8 +710,8 @@ class World:
         self.atlas: wp.Texture3D = wp.Texture3D(
             atlas, filter_mode=wp.TextureFilterMode.LINEAR, address_mode=wp.TextureAddressMode.CLAMP
         )
-        self.idx: wp.array3d[int] = wp.array(idx, dtype=wp.int32)
-        self.mx: wp.array3d[wp.uint8] = wp.array(mx, dtype=wp.uint8)
+        self.idx: wp.array3d[int] = wp.array3d(idx, dtype=wp.int32)
+        self.mx: wp.array3d[wp.uint8] = wp.array3d(mx, dtype=wp.uint8)
         say(
             f"world: {len(clouds)} clouds, {len(self.held) + len(self.solid)} bricks ({len(self.solid)} solid) of "
             + f"{math.prod(self.dim)}, {(atlas.nbytes + idx.nbytes + mx.nbytes) / 1e6:.0f} MB, {time.time() - t:.1f} s"
@@ -958,7 +958,7 @@ def denoise(a0: F32, b0: F32, a1: F32, b1: F32, k: float = 0.75, r: int = 5, row
         return np.stack([arr[..., 0] * 0.35, arr[..., 1] * 3.0, bs[..., 2] * 1.2, arr[..., 3]], -1).astype("f4")
 
     def strip(q: F32, a: int, b: int) -> wp.array2d[wp.vec4f]:
-        return wp.array(np.ascontiguousarray(q[a:b]), dtype=wp.vec4)
+        return wp.array2d(np.ascontiguousarray(q[a:b]), dtype=wp.vec4)
 
     t = time.time()
     for y in range(0, h, rows):

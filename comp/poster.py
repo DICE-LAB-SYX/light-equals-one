@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import sys
 from typing import Final, final
 
+from common.drawing import skia
 from common.kinds import U8
 from common.say import say
 from comp import film, render, type as lettering
@@ -13,7 +14,6 @@ from comp.looks import params
 
 from PIL import Image
 import numpy as np
-import skia
 
 FRAME: Final[int] = 442
 

@@ -10,7 +10,8 @@ import sys
 import time
 from typing import Final, NamedTuple, final
 
-from common import npz
+from common import exr, npz
+from common.gpu import wp
 from common.kinds import F32, F64, Ints
 from common.opts import opt
 from common.paths import ROOT
@@ -20,7 +21,6 @@ from fx import plan25, wave_shape
 from fx.core import DEV, Cam, Canvas, Drops, Light, R, Shine, hg, mat44, tri, vec3, vec4, write_exr
 
 import numpy as np
-import warp as wp
 
 vec2 = wp.vec2f
 WIDE: Final[float] = 1.10  # the plate reaches a tenth further than the picture on every side
@@ -290,8 +290,8 @@ class Wave:
         seg = np.concatenate([np.zeros((256, 1)), np.cumsum(np.linalg.norm(np.diff(q, axis=1), axis=2), 1)], 1)
         a16, a9 = seg[:, [np.argmin(abs(u - 16))]], seg[:, [np.argmin(abs(u - 9))]]
         ar = (a16 - seg) / (a16 - a9)
-        self.g_st: wp.array2d[wp.vec2f] = wp.array(np.ascontiguousarray(st.astype("f4")), dtype=vec2, device=DEV)
-        self.g_ar: wp.array2d[float] = wp.array(np.ascontiguousarray(ar.astype("f4")), dtype=float, device=DEV)
+        self.g_st: wp.array2d[wp.vec2f] = wp.array2d(np.ascontiguousarray(st.astype("f4")), dtype=vec2, device=DEV)
+        self.g_ar: wp.array2d[float] = wp.array2d(np.ascontiguousarray(ar.astype("f4")), dtype=float, device=DEV)
         self.g_u: wp.array[float] = wp.array(self.u.astype("f4"), dtype=float, device=DEV)
         i = np.arange((nx - 1) * nu).reshape(nx - 1, nu)[:, :-1].ravel()
         self.index: wp.array[int] = wp.array(
@@ -333,7 +333,7 @@ class Wave:
         q = np.stack(
             [np.stack([ls.radius, ls.height, ls.stage, ls.a], 1), np.stack([ls.drop, ls.white, hf, ls.lean], 1)], 1
         )
-        g.ls = wp.array(q.astype("f4"), dtype=vec4, device=DEV)
+        g.ls = wp.array2d(q.astype("f4"), dtype=vec4, device=DEV)
         return g, ls
 
     def at(self, t: float) -> wp.Mesh:
@@ -1510,9 +1510,9 @@ def flight(wh: White, k: float, ns: tuple[float, float, float]) -> Flight:
         d.born.zero_()
         d.life.fill_(1e6)
     return Flight(
-        crest=wp.array(wh.birth.astype("f4"), dtype=vec4, device=DEV),
+        crest=wp.array3d(wh.birth.astype("f4"), dtype=vec4, device=DEV),
         wt=wp.array(wh.w.astype("f4"), dtype=float, device=DEV),
-        wh=wp.array(np.ascontiguousarray(wh.wh.astype("f4")), dtype=float, device=DEV),
+        wh=wp.array2d(np.ascontiguousarray(wh.wh.astype("f4")), dtype=float, device=DEV),
         cdf=cdf,
         w0=[max(first - life, on) if on > first else first - life for life in LIFE],
         drops=drops,
@@ -1539,7 +1539,7 @@ def fly(
     c0 = ms[:3, 3] + d * 2000.0
     lt = Light((c0[0] - 1900, c0[1] - 1900, -20.0), (c0[0] + 1900, c0[1] + 1900, 1500.0), 20.0)
     c = Canvas(lens(q, f, w, h, plan25.SH), f, zs, near=200.0, far=6000.0, slices=96, dv=3)
-    now: wp.array2d[wp.vec4f] = wp.array(np.ascontiguousarray(wh.now.astype("f4")), dtype=vec4, device=DEV)
+    now: wp.array2d[wp.vec4f] = wp.array2d(np.ascontiguousarray(wh.now.astype("f4")), dtype=vec4, device=DEV)
     for j, ds in enumerate(fs.drops):
         ds.own.zero_()
         _ = wp.launch(
@@ -1593,12 +1593,11 @@ def fly(
 @cache
 def panorama() -> wp.Texture2D:
     """the sky, quite blurred: what rough water mirrors"""
-    import OpenEXR
     import cv2
 
     path = R + "/cache/s25/sky_small.npy"
     if not os.path.exists(path):
-        ch = {n: c.pixels for p in OpenEXR.File(SKY, separate_channels=True).parts for n, c in p.channels.items()}
+        ch = exr.separate(SKY)
         big = np.stack([np.asarray(ch[k], "f4") for k in "RGB"], -1)
         big = cv2.resize(big, (4096, round(big.shape[0] * 4096 / big.shape[1])), interpolation=cv2.INTER_AREA)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1642,7 +1641,7 @@ def paint(
         return wp.zeros((h, w), dtype=vec4, device=DEV)
 
     o = z()
-    zs: wp.array2d[float] = wp.array(np.full((h, w), 1e9, "f4"), dtype=float, device=DEV)
+    zs: wp.array2d[float] = wp.array2d(np.full((h, w), 1e9, "f4"), dtype=float, device=DEV)
     g = [z() for _ in range(5)]
     t0 = time.time()
     for k in range(nt):

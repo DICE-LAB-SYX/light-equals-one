@@ -23,7 +23,7 @@ from blender.shots import (
     page_draw,
     pull,
 )
-from common import bl
+from common import bl, exr
 from common.bl import lamp, put, scene, scene_cycles, setup, tree
 from common.kinds import Vec, xyz
 from common.paths import PYTHON
@@ -324,12 +324,8 @@ def decal() -> None:
     sc.frame_set(f)
     opus_lib.output(DECAL.replace(".exr", "_ml.exr"))
     _ = bpy.ops.render.render(write_still=True)
-    import OpenEXR
-
     rgb = cosmos_stars.read(DECAL.replace(".exr", "_ml.exr")).rgb
-    OpenEXR.File(
-        {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}, {"RGB": rgb.astype(np.float16).copy()}
-    ).write(DECAL)
+    exr.write(DECAL, {"RGB": rgb.astype(np.float16).copy()})
     say("DECAL", DECAL, rgb.mean((0, 1)), "edge", rgb[:60].mean((0, 1)))
 
 def main() -> None:

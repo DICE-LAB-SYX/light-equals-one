@@ -4,13 +4,13 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import final
 
+from common.gpu import wp
 from common.kinds import F32, F64, Ints, Row
 from fx import s24
 from fx.core import DEV, Cam, Canvas, Drops, Light, Rgb, Shine, vec3
 from fx.wave import Breaker
 
 import numpy as np
-import warp as wp
 
 
 # ---------------------------------------------------------------- long drops as lines (s24.py)

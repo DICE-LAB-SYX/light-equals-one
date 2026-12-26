@@ -34,12 +34,12 @@ from char.lib.facedraw import (
 from char.modules import lashes
 from common import bl
 from common.bl import driver, fed, mesh, node_of, plug, put, scene, setup, skeleton, source, tree, value, vector
+from common.drawing import skia
 from common.kinds import F64, U8, Floats, Row, Vec, xyz
 from common.paths import ROOT
 from common.say import say
 
 import numpy as np
-import skia
 
 if TYPE_CHECKING:
     from char.lib import toon

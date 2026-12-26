@@ -7,6 +7,7 @@ import sys
 import time
 from typing import Final, final
 
+from common.gpu import wp
 from common.kinds import F32, F64
 from common.opts import opt
 from common.say import say
@@ -17,7 +18,6 @@ from fx.s11 import Air, Emit, Puffs, Rain, Spot, blown, churn, lens_drops, near_
 from fx.wave import Breaker, Water, dump, join, stand
 
 import numpy as np
-import warp as wp
 
 C: Final[str] = R + "/cache/s27"
 STARTS: Final[list[int]] = [*(q[0] for q in plan27.CUTS.values()), 2499]

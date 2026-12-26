@@ -1,27 +1,27 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import functools
 import math
 import os
 import re
 import threading
 from types import TracebackType
-from typing import Final, NamedTuple, final
+from typing import Final, Literal, NamedTuple, Protocol, cast, final
 
 from blender.shots import finale
 from blender.shots.finale import cl, ss
+from common.drawing import skia
 from common.kinds import F64
 from common.paths import ROOT
+from common.untyped import module
 from comp import film
 from comp.options import Finish
 from comp.type import Align, Colour, F, H, W, font, is_cjk, layout, paint, put
 
 from PIL import Image
 import cv2
-from fontTools.pens.recordingPen import DecomposingRecordingPen
-from fontTools.ttLib import TTFont
 import numpy as np
-import skia
 
 R: Final[str] = ROOT
 INK: Final[Colour] = (22, 15, 13)
@@ -33,16 +33,39 @@ type Point = tuple[float, float]
 type Pull[P] = tuple[int | None, P]
 
 # ------------------------------------------------------------------ glyphs of the title as single strokes
+# what fontTools says about a glyph: ("curveTo", its points), the last point of a "qCurveTo" may be None
+type Step = tuple[str, tuple[Point | None, ...]]
+
+class _Pen(Protocol):
+    value: list[Step]
+
+class _Glyph(Protocol):
+    def draw(self, pen: _Pen) -> None: ...
+
+class _Head(Protocol):
+    unitsPerEm: int
+
+class _Font(Protocol):
+    def __getitem__(self, tag: Literal["head"]) -> _Head: ...
+    def getBestCmap(self) -> dict[int, str] | None: ...
+    def getGlyphSet(self) -> Mapping[str, _Glyph]: ...
+
+class _Fonts(Protocol):
+    def TTFont(self, file: str) -> _Font: ...
+
+class _Pens(Protocol):
+    def DecomposingRecordingPen(self, glyphSet: Mapping[str, _Glyph]) -> _Pen: ...
+
 @functools.cache
-def _font_file(path: str) -> TTFont:
-    return TTFont(path)
+def _font_file(path: str) -> _Font:
+    return cast(_Fonts, module("fontTools.ttLib")).TTFont(path)
 
 def _contours(fontfile: str, ch: str) -> list[skia.Path]:
     f = _font_file(fontfile)
     if (names := f.getBestCmap()) is None:
         raise ValueError(f"{fontfile} does not know its characters")
     gs = f.getGlyphSet()
-    rp = DecomposingRecordingPen(gs)
+    rp = cast(_Pens, module("fontTools.pens.recordingPen")).DecomposingRecordingPen(gs)
     gs[names[ord(ch)]].draw(rp)
     u = f["head"].unitsPerEm
     out: list[skia.Path] = []

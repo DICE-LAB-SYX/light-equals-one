@@ -4,13 +4,13 @@ import math
 import os
 from typing import Final, NamedTuple
 
-from common.kinds import F32, F64, U8, Bools
+from common import exr as layers
+from common.kinds import F32, F64, U8, Bools, f32
 from common.paths import ROOT
 from common.size import odd
 from comp.engine import Frame, read_exr
 from comp.options import Finish, Rgb
 
-import OpenEXR
 import cv2
 import numpy as np
 
@@ -61,10 +61,10 @@ def exr(f: int, sid: str | None = None) -> str:
 def _blur(a: F32, s: float, k: float = 1.0) -> F32:
     """k: how many pixels a pixel of a film 1920 wide has become; wide blurs are worked out at that size"""
     if k <= 1 or s < 4:
-        return cv2.GaussianBlur(a, (0, 0), s * max(k, 1.0))
+        return f32(cv2.GaussianBlur(a, (0, 0), s * max(k, 1.0)))
     h, w = a.shape[:2]
     small = cv2.resize(a, (round(w / k), round(h / k)), interpolation=cv2.INTER_AREA)
-    return cv2.resize(cv2.GaussianBlur(small, (0, 0), s), (w, h), interpolation=cv2.INTER_LINEAR)
+    return f32(cv2.resize(cv2.GaussianBlur(small, (0, 0), s), (w, h), interpolation=cv2.INTER_LINEAR))
 
 def _zoom(w: int) -> float:
     """lengths in pixels are written down for a film 1920 wide; a small preview keeps them as they are"""
@@ -72,9 +72,9 @@ def _zoom(w: int) -> float:
 
 def _load(q: str, h: int, w: int) -> F32:
     """a layer of particles, premultiplied, with its coverage, at the size of the render"""
-    x = OpenEXR.File(q).channels()["RGBA"].pixels.astype("f4")
+    x = layers.joined(q)["RGBA"].astype("f4")
     if x.shape[:2] != (h, w):
-        x = cv2.resize(x, (w, h), interpolation=cv2.INTER_AREA if x.shape[1] > w else cv2.INTER_CUBIC)
+        x = f32(cv2.resize(x, (w, h), interpolation=cv2.INTER_AREA if x.shape[1] > w else cv2.INTER_CUBIC))
     x[..., :3] = np.maximum(x[..., :3], 0)
     x[..., 3] = np.clip(x[..., 3], 0, 1)
     return x
@@ -98,7 +98,7 @@ def _most(a: F32, b: F32) -> F32:
 
 def _disk(n: int, k: float = 1.0) -> U8:
     n = odd(n * k)
-    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))
+    return np.asarray(cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n)), np.uint8)
 
 def _square(n: int, k: float = 1.0) -> U8:
     n = odd(n * k)
@@ -126,7 +126,7 @@ def whole(m: F32, z: F32 | None = None, k: float = 1.0) -> F32:
     if n < 40:
         return np.clip(m / hi, 0, 1)
     big = n > 6000
-    d = cv2.distanceTransform((b1 > 0.05).astype("u1"), cv2.DIST_L2, 5)
+    d = f32(cv2.distanceTransform((b1 > 0.05).astype("u1"), cv2.DIST_L2, 5))
     deep = (_ss(8.0 * k, 15.0 * k, d) if big else _ss(2.5 * k, 5.0 * k, d)) * _ss(0.36, 0.56, b1)
     i = cv2.erode(core, _disk(7 if big else 3, k)).astype("f4")
     i = i if i.sum() > 60 * k**2 else core.astype("f4")
@@ -292,7 +292,7 @@ def steady(f: int, frame: Frame, sid: str | None = None) -> Frame:
     p = f"{R}/shots/{sid}/st/{f:04d}.exr"
     if not os.path.exists(p) or os.path.getmtime(p) < os.path.getmtime(exr(f, sid)):
         return frame
-    x = next(iter(OpenEXR.File(p).channels().values())).pixels
+    x = next(iter(layers.joined(p).values()))
     return frame if x.shape != frame.rgb.shape else frame._replace(rgb=x.astype("f4"))
 
 def tame(f: int, frame: Frame) -> Frame:

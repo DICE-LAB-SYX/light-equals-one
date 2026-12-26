@@ -58,15 +58,26 @@ materials: dict[str, bpy.types.Material]
 
 报错说明类型没有写对，就改类型：补上参数，判断 `None`，换成模型。
 
+唯一关掉的规则是 `reportAny`：numpy 取一个元素、做多数运算，返回的本来就是 `Any`。
+
 `cast` 只用在一种地方：第三方库的边界上，运行时确实是这个类型，而库自己没有写清楚。这种边界集中在小函数里，例如
 `common/bl.py`。类型参数不加引号，除非这个名字在运行时不存在。
 
 ### 2.2 没有类型的库
 
+库自己带类型的，用库的，不写存根去盖住它。没有类型或者类型不全的，在 `common/` 里包一层，用到多少写多少：
+
 | 库 | 类型从哪来 |
 |---|---|
 | Blender（`bpy`、`mathutils`、`bmesh`） | 开发依赖 `fake-bpy-module`，加上 `common/bl.py` 的取值函数 |
-| Warp、moderngl、skia、OpenEXR 等 | `typings/` 里自己写的存根，用到多少写多少 |
+| cv2 | 自带；它不说结果和输入是同一种数组，用 `common/kinds.py` 的 `like`、`f32` 取回 |
+| OpenEXR | `common/exr.py`，读写都经过它 |
+| moderngl | 自带，缺的几处在 `common/gl.py` |
+| Warp | 自带的类型不认识计算函数里的写法（`v[0]`、`a[i, j]`），从 `common/gpu.py` 导入 `wp` |
+| skia | 完全没有，从 `common/drawing.py` 导入 `skia` |
+| fontTools、rapidocr、skimage | 只有一处用到，在那里写 `Protocol`，用 `common/untyped.py` 载入 |
+
+`common/warp_types.py` 和 `common/skia_types.py` 只给检查器看，运行的永远是库本身。
 
 `bpy`、`mathutils` 只存在于 Blender 里。`tools/blender_modules` 是给检查器和普通 Python 用的占位包，在 Blender 外导入时会
 直接说明原因。
@@ -130,6 +141,8 @@ tests/     对成片的 128 项检验
 函数、方法、参数、变量、属性用 `snake_case`，类用 `PascalCase`，常量用 `UPPER_CASE`。公式里的单字母可以保留，一律小写；
 一批同类的数据用复数，例如 `p` 是一个点，`ps` 是一组点。不用 `l`、`O`、`I`。
 
+声明别人库里的函数时（函数体只有 `...`），名字照库里的写。
+
 ### 5.2 取到值马上判断，用 `:=`
 
 ```python
@@ -167,7 +180,7 @@ look = camera(
 ## 6. 格式
 
 - 行宽 120，双引号，换行符 LF。
-- 顶层的 `def` 和 `class` 之间空**一行**；文件开头的 import 后面空两行。因此不要运行 `ruff format`，它会改成两行。
+- 顶层的 `def` 和 `class` 之间空**一行**，只有声明（函数体是 `...`）可以紧挨着；文件开头的 import 后面空两行。因此不要运行 `ruff format`，它会改成两行。
 
 ---
 

@@ -8,12 +8,13 @@ import os
 from typing import Final, Self, final
 
 from blender.lib import gpuslot
+from common import exr
+from common.gpu import wp
 from common.kinds import F32, F64, Floats, Row
 from common.paths import ROOT
 from fx import gate
 
 import numpy as np
-import warp as wp
 
 wp.config.quiet = True
 wp.init()
@@ -768,7 +769,7 @@ class Canvas:
             (self.height // dv + 1, self.width // dv + 1, slices), dtype=float, device=DEV
         )
         self.light: wp.array2d[wp.vec4f] = wp.zeros((self.height, self.width), dtype=vec4, device=DEV)
-        self.depth: wp.array2d[float] = wp.array(
+        self.depth: wp.array2d[float] = wp.array2d(
             data=np.full((self.height, self.width), 1e9, "f4")
             if z is None
             else np.nan_to_num(z, nan=1e9, posinf=1e9).astype("f4"),
@@ -820,7 +821,7 @@ class Canvas:
             y = (self.cy - np.arange(self.height) - 0.5) / self.focal
             h = m[2, 0] * x[None, :] + m[2, 1] * y[:, None] - m[2, 2]
             w = m[2, 3] + np.minimum(z, 1e7) * h
-            self._zm = wp.array(
+            self._zm = wp.array3d(
                 data=np.repeat(
                     np.where(np.abs(w - level) < tol + 0.004 * np.minimum(z, 400.0), 1e9, -1.0).astype("f4")[..., None],
                     8,
@@ -934,25 +935,17 @@ class Canvas:
         return a
 
 def write_exr(path: str, rgba: Floats) -> None:
-    import OpenEXR
-
     _ = gate.target(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    h = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
     a = np.ascontiguousarray(rgba.astype(np.float16))
-    with OpenEXR.File(h, {"RGBA": a}) as o:
-        o.write(path + ".part")
+    exr.write(path + ".part", {"RGBA": a})
     os.replace(path + ".part", path)  # half a file never stands there under the right name
 
 def _depth(path: str) -> tuple[F32, F32 | None]:
     """the depth pass of a frame, 1e9 where nothing stands, and the matte of the heroine if there is one"""
-    import OpenEXR
-
-    ch: dict[str, OpenEXR.Channel] = {}
-    for p in OpenEXR.File(path, separate_channels=True).parts:
-        ch.update(p.channels)
-    z = next(np.asarray(c.pixels, "f4") for n, c in ch.items() if n.endswith(("Depth.Z", "Depth.V")))
-    m = next((np.asarray(c.pixels, "f4") for n, c in ch.items() if ".char" in n), None)
+    ch = exr.separate(path)
+    z = next(np.asarray(c, "f4") for n, c in ch.items() if n.endswith(("Depth.Z", "Depth.V")))
+    m = next((np.asarray(c, "f4") for n, c in ch.items() if ".char" in n), None)
     return np.nan_to_num(z, nan=1e9, posinf=1e9), m
 
 def _fit(q: F32, width: int | None, height: int | None) -> F32:

@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from typing import Final
 
+from common.drawing import skia
 from common.kinds import U8
 from comp import cues, finale_text, type as lettering
-
-import skia
 
 EMPTY: Final[list[tuple[int, int]]] = [(2004, 2051), (2679, 2774)]
 

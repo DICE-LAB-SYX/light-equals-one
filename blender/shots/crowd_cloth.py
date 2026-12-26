@@ -6,12 +6,12 @@ import math
 from typing import Final, NamedTuple, final
 
 from blender.shots.crowd_body import Cone, Pose
+from common.gpu import wp
 from common.kinds import F32, F64, Floats, Ints, Point, Row
 
 from matplotlib.path import Path
 import numpy as np
 from scipy.spatial import Delaunay, cKDTree
-import warp as wp
 
 wp.config.quiet = True
 

@@ -8,7 +8,8 @@ import sys
 import time
 from typing import Final, Self, final
 
-from common.kinds import F32, F64, Bools, Floats
+from common.gpu import wp
+from common.kinds import F32, F64, Bools, Floats, f32
 from common.opts import opt
 from common.say import say
 from common.size import PERCENT
@@ -20,7 +21,6 @@ from fx.wave import Breaker, vec2
 import cv2
 import numpy as np
 from scipy.interpolate import PchipInterpolator
-import warp as wp
 
 C: Final[str] = os.environ.get("S06_CACHE", R + "/cache/s06")
 
@@ -730,9 +730,9 @@ def glass(width: int, height: int, cam: Cam, f: int, back: F32) -> F32 | None:
     pm = wp.zeros((height, width), dtype=float, device=DEV)
 
     def up(q: F32) -> wp.array2d[wp.vec3f]:
-        return wp.array(np.ascontiguousarray(q.astype("f4")), dtype=vec3, device=DEV)
+        return wp.array2d(np.ascontiguousarray(q.astype("f4")), dtype=vec3, device=DEV)
 
-    a_, b_ = up(back), up(cv2.GaussianBlur(back.astype("f4"), (0, 0), 7 * width / 1920))
+    a_, b_ = up(back), up(f32(cv2.GaussianBlur(back.astype("f4"), (0, 0), 7 * width / 1920)))
     # the glass is close: it is given a shorter shutter than the world, so its edges stay round lines
     ks, sh = (36, 0.34) if f <= 406 else (24, 0.24) if f <= 409 else (20, 0.15)
     for k in range(ks):
@@ -930,7 +930,7 @@ def glass(width: int, height: int, cam: Cam, f: int, back: F32) -> F32 | None:
         * width
         / 1920
     )
-    return cv2.GaussianBlur(r_, (0, 0), q) if q > 0.3 else r_
+    return f32(cv2.GaussianBlur(r_, (0, 0), q)) if q > 0.3 else r_
 
 # ---------------------------------------------------------------- a frame
 @wp.kernel

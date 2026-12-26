@@ -9,6 +9,7 @@ import sys
 from typing import Final, NamedTuple
 
 from blender.lib import gpuslot
+from common import exr
 from common.kinds import F32, F64
 from common.paths import ROOT
 
@@ -46,11 +47,7 @@ def version() -> str:
     return hashlib.md5(open(__file__, "rb").read()).hexdigest()[:8]
 
 def _write(path: str, channels: dict[str, F32]) -> None:
-    import OpenEXR
-
-    OpenEXR.File({"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}, channels).write(
-        path + ".tmp.exr"
-    )
+    exr.write(path + ".tmp.exr", channels)
     os.replace(path + ".tmp.exr", path)
 
 # ================================================================= sand (numpy)
@@ -145,8 +142,9 @@ def flat_file(x0: float, y0: float, seed: int, tracks: Sequence[Track]) -> str:
 # ================================================================= sky (Warp)
 def sky(out: str) -> None:
     gpuslot.take(need=1200)
+    from common.gpu import wp
+
     import cv2
-    import warp as wp
 
     wp.config.quiet = True
 

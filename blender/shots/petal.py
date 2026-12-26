@@ -5,7 +5,7 @@ import math
 from typing import TYPE_CHECKING, Final
 
 from blender.shots import flora
-from common import bl
+from common import bl, exr
 from common.bl import put, scene, tree
 from common.kinds import F64, Floats, Point
 from common.paths import ROOT
@@ -52,10 +52,9 @@ def shape(u: F64, v: F64) -> tuple[F64, F64, F64]:
 def _relief(us: F64, vs: F64) -> Floats:
     """the furrows and swellings of the tissue at the points of the mesh, about -1..1; the finest part is left to the
     bump map"""
-    import OpenEXR
     from scipy.ndimage import gaussian_filter as gf, map_coordinates as mc
 
-    h = np.asarray(OpenEXR.File(flora.tissue("hero"), separate_channels=True).channels()["A"].pixels, "f4")[::4, ::4]
+    h = np.asarray(exr.separate(flora.tissue("hero"))["A"], "f4")[::4, ::4]
     h = gf(h, (5, 2.2))
     hs, w = h.shape
     h = (h - gf(h, (60, 60))) * 4.0

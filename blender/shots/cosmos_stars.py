@@ -8,17 +8,15 @@ import math
 import os
 import sys
 import time
-from typing import TYPE_CHECKING, Final, NamedTuple, final
+from typing import Final, NamedTuple, final
 
 from blender.shots import page_draw, pull
-from common.kinds import F32, F64, Bools, Floats
+from common import exr
+from common.kinds import F32, F64, Bools, Floats, f32
 from common.say import say
 
 import numpy as np
 from numpy.typing import NDArray
-
-if TYPE_CHECKING:
-    from OpenEXR import Channel
 
 # frames with starlight
 C0: Final[int] = 2934
@@ -33,14 +31,10 @@ class Level(NamedTuple):
     m: F32 | None
 
 def read(p: str) -> Level:
-    import OpenEXR
-
-    ch: dict[str, Channel] = {}
-    for q in OpenEXR.File(p, separate_channels=True).parts:
-        ch.update(q.channels)
+    ch = exr.separate(p)
 
     def first(fits: Callable[[str], bool]) -> F32 | None:
-        return next((np.asarray(ch[k].pixels, np.float32) for k in ch if fits(k)), None)
+        return next((np.asarray(ch[k], np.float32) for k in ch if fits(k)), None)
 
     def colour(k: str) -> F32:
         if (made := first(lambda n: n.endswith("Combined." + k))) is None:
@@ -73,9 +67,8 @@ def noise(u: F64, v: F64, seed: int, nu: int = 512, nv: int = 512) -> F32:
     """smooth noise on a torus, one cell per unit"""
     import cv2  # not in Blender's python
 
-    return cv2.remap(
-        _cells(seed, nu, nv), (u % nu + 2).astype("f4"), (v % nv + 2).astype("f4"), interpolation=cv2.INTER_CUBIC
-    )
+    x, y = (u % nu + 2).astype("f4"), (v % nv + 2).astype("f4")
+    return f32(cv2.remap(_cells(seed, nu, nv), x, y, interpolation=cv2.INTER_CUBIC))
 
 @cache
 def strength() -> tuple[F64, F64]:
@@ -289,9 +282,8 @@ def smear(im: Floats, lz: float, ro: float) -> F32:
         z = math.exp(lz * s)
         c, n = math.cos(ro * s) * z, math.sin(ro * s) * z
         ms = np.array([[c, n, w / 2 * (1 - c) - h / 2 * n], [-n, c, h / 2 * (1 - c) + w / 2 * n]], "f4")
-        return cv2.warpAffine(
-            q, ms, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE
-        )
+        how = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+        return f32(cv2.warpAffine(q, ms, (w, h), flags=how, borderMode=cv2.BORDER_REPLICATE))
 
     for i in range(int(min(7, max(2, math.ceil(math.log2(way / 1.5)))))):
         q = 0.5 ** (i + 2)
@@ -347,8 +339,6 @@ def _over(f: int, globe: Level, behind: Floats | None) -> Floats:
 
 def compose(f: int, d: str, out: str) -> None:
     """the levels of one frame -> one picture with depth and her matte, as every other shot has"""
-    import OpenEXR
-
     levels = {n: read(f"{d}/_{n}/{f:04d}.exr") for n in need(f)}
     city, globe, paper = (levels.get(n) for n in "ABC")
     base: Floats | None = None
@@ -381,9 +371,9 @@ def compose(f: int, d: str, out: str) -> None:
         return np.ascontiguousarray(q.astype(np.float16))
 
     tmp = out + f".{os.getpid()}.tmp"
-    OpenEXR.File(
-        {"compression": OpenEXR.DWAA_COMPRESSION, "type": OpenEXR.scanlineimage},
-        {
+    exr.write(
+        path=tmp,
+        channels={
             "ViewLayer.Combined.R": cc(base[..., 0]),
             "ViewLayer.Combined.G": cc(base[..., 1]),
             "ViewLayer.Combined.B": cc(base[..., 2]),
@@ -391,7 +381,8 @@ def compose(f: int, d: str, out: str) -> None:
             "ViewLayer.Depth.Z": np.ascontiguousarray((one if z is None else z).astype(np.float32)),
             "ViewLayer.char.X": cc(np.zeros((h, w), "f4") if m is None else m),
         },
-    ).write(tmp)
+        packing="DWAA",
+    )
     os.replace(tmp, out)
 
 def run(d: str, o: str, fs: Sequence[int], n: int = 4) -> None:

@@ -28,13 +28,13 @@ from char.lib.facedraw import (
     taper,
     xy,
 )
+from common.drawing import skia
 from common.kinds import F32, F64, U8, Floats
 from common.paths import ROOT
 
 import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
-import skia
 
 OUT: Final[str] = ROOT + "/shots/S02/face"
 FIRST: Final[int] = 112

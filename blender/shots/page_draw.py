@@ -8,12 +8,12 @@ import os
 import sys
 from typing import ClassVar, Final, Literal, final
 
-from common.kinds import F32, F64, U8, Ints
+from common.drawing import skia
+from common.kinds import F32, F64, U8, Ints, f32
 from common.paths import ROOT
 from common.say import say
 
 import numpy as np
-import skia
 
 R: Final[str] = ROOT
 
@@ -786,7 +786,7 @@ def paper(force: bool = False) -> tuple[str, str]:
     def cloud(mm: float, seed: int, aspect: float = 1.0) -> F32:
         q = np.random.default_rng(seed)
         n = q.normal(0, 1, (max(4, int(SHEET[1] / mm) + 3), max(4, int(SHEET[0] / mm / aspect) + 3))).astype("f4")
-        return cv2.resize(n, (ws, hs), interpolation=cv2.INTER_CUBIC)
+        return f32(cv2.resize(n, (ws, hs), interpolation=cv2.INTER_CUBIC))
 
     y, x = np.mgrid[0:hs, 0:ws].astype("f4")
     x /= PXMM

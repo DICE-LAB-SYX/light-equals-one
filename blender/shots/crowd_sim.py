@@ -15,13 +15,13 @@ from blender.shots import crowd_body, crowd_cloth, crowd_parts, crowd_wardrobe a
 from blender.shots.crowd_body import Body, Frame, Pose, Stuff
 from blender.shots.crowd_cloth import DEVICE, Press, Sewn, Suit
 from blender.shots.crowd_parts import Field, Shape, Skin, Solid
+from common.gpu import wp
 from common.kinds import F32, F64, Floats, Ints, Point, Row
 from common.paths import ROOT
 from common.say import say
 
 import numpy as np
 from scipy.spatial import cKDTree
-import warp as wp
 
 type Act = Literal["walk", "raise"]
 type Wear = Callable[[Suit, Pose, float], None]

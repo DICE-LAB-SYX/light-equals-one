@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from common.kinds import F32, Bools, Floats, Ints
+from common.kinds import F32, Bools, Floats, Ints, f32
 from common.say import say
 from tests import evidence
 
@@ -35,7 +35,7 @@ def lum() -> F32:
     return np.asarray(c @ evidence.LUMA, "f4")
 
 def box(v: F32, size: Size) -> F32:
-    return np.stack([cv2.blur(q, size, borderType=cv2.BORDER_REFLECT) for q in v])
+    return np.stack([f32(cv2.blur(f32(q), size, borderType=cv2.BORDER_REFLECT)) for q in v])
 
 def count(t: Bools) -> Ints:
     """how many turns in the second that begins with a frame, for every place"""

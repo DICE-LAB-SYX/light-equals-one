@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import sys
 from typing import Final, NamedTuple, final
 
-from common.kinds import F32, F64, U8
+from common.kinds import F32, F64, U8, f32
 from common.paths import ROOT
 from common.say import say
 from tests import evidence
@@ -49,7 +49,7 @@ class Pictures:
             x = self.p[f].astype("f4")
             o = self.o[f]
             if np.abs(d[f]).max() > 1e-4:
-                gain = cv2.resize((2 ** (d[f] / 2.2)).astype("f4"), (192, 108), interpolation=cv2.INTER_CUBIC)
+                gain = f32(cv2.resize(f32(2 ** (d[f] / 2.2)), (192, 108), interpolation=cv2.INTER_CUBIC))
                 x = np.clip(x * gain[..., None], 0, 255)
             if o[..., 3].any():
                 x = x * (1 - o[..., 3:].astype("f4") / 255) + o[..., :3]

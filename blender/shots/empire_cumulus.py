@@ -7,11 +7,11 @@ import time
 from typing import Final, NamedTuple, final
 
 from blender.shots.cloud_kit import Cells, Heads
+from common.gpu import wp
 from common.kinds import F64, Floats, Point, Row
 from common.say import say
 
 import numpy as np
-import warp as wp
 
 wp.config.quiet = True
 
@@ -812,7 +812,7 @@ def sweep(a: wp.array3d[float], dx: float, out: wp.array3d[float]):
 
 def distance(fs: Floats, dx: float, band: int = 24) -> Floats:
     """signed distance (km) to the surface fs=.5, negative inside, clamped at band cells"""
-    p: Field = wp.array(np.asarray(fs, "f4"), dtype=float)
+    p: Field = wp.array3d(np.asarray(fs, "f4"), dtype=float)
     a = wp.empty(p.shape, dtype=float)
     b = wp.empty(p.shape, dtype=float)
     wp.launch(skin, p.shape, [p, dx, a])

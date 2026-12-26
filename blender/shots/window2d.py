@@ -16,7 +16,7 @@ from common.say import say
 import numpy as np
 
 if TYPE_CHECKING:
-    import skia
+    from common.drawing import skia
 
 N: Final[int] = 24
 RINGS: Final[int] = 5
@@ -391,7 +391,7 @@ def _fit_heart(name: str, i: int, f: skia.Font, top: float) -> Block:
 def fit(name: str, i: int, tf: skia.Typeface) -> Block:
     """biggest letters whose every line lies wholly on the clear part of the pane. The pane is a wedge: the block may
     slide along it, and short lines may go where it is narrow"""
-    import skia
+    from common.drawing import skia
 
     k, r = key(i)
     f = skia.Font(tf, 100)
@@ -438,7 +438,7 @@ def fit(name: str, i: int, tf: skia.Typeface) -> Block:
     return best
 
 def typeface(path: str) -> skia.Typeface:
-    import skia
+    from common.drawing import skia
 
     if (tf := skia.Typeface.MakeFromFile(path)) is None:
         raise FileNotFoundError(path)
@@ -446,7 +446,7 @@ def typeface(path: str) -> skia.Typeface:
 
 def draw_cell(name: str, i: int, px: int = 2048) -> tuple[U8, list[str], float]:
     """white letters on black, supersampled; they run along the petal (or upright in the heart)"""
-    import skia
+    from common.drawing import skia
 
     cx, cy, sd = frame_of(i)
     k = px / sd
@@ -519,7 +519,7 @@ def atlas(force: bool = False) -> str:
 # which pane is hit at (x,z), as pictures
 def pane_map(px: int = 2048, ext: float = 1.08, lead: float = 0.0042) -> Ints:
     """index picture: -1 nothing, else the pane number. (px,px) rows from the top; ext = half width in R"""
-    import skia
+    from common.drawing import skia
 
     sf = skia.Surface(px, px)
     c = sf.getCanvas()
@@ -695,9 +695,10 @@ TERMS: Final[tuple[str, ...]] = tuple(
 def plan(px: int = 8192, force: bool = False) -> str:
     """the construction drawing under the window (pencil on ivory): the twenty-four directions with the solar terms,
     outlines of all panes, and in every empty field the number of its test. white = line"""
+    from common.drawing import skia
+
     from PIL import Image
     from scipy.ndimage import maximum_filter
-    import skia
 
     k_ = _mark(repr((names(), _shapes(), *_FRAME, px, PLAN_EXT, "v7")))[:10]
     out = f"{CACHE}/plan_{k_}.png"
@@ -794,8 +795,9 @@ def plan(px: int = 8192, force: bool = False) -> str:
 
 def look() -> None:
     """Draw the layout of the panes and a few engraved cells, to judge them by eye."""
+    from common.drawing import skia
+
     from PIL import Image
-    import skia
 
     px = 1500
     sf = skia.Surface(px, px)

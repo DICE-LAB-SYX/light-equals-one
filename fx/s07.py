@@ -12,6 +12,7 @@ import time
 from typing import Final, Literal, NamedTuple, final
 
 from blender.lib import gpuslot
+from common import exr
 from common.kinds import F32, F64, Floats, Records
 from common.opts import opt
 from common.paths import ROOT
@@ -22,7 +23,6 @@ from comp.engine import read_exr
 from fx import gate, splash
 from fx.splash import Cam, Foam, Fog, Lamps, Rgb, Sheet, Splash
 
-import OpenEXR
 import numpy as np
 
 R: Final[str] = ROOT
@@ -814,11 +814,7 @@ def save(path: str, xs: F32) -> None:
     x[..., :3] = np.clip(x[..., :3], 0, 1e3)
     x[..., 3] = np.clip(x[..., 3], 0, 1)
     x[np.abs(x) < 2e-5] = 0
-    with OpenEXR.File(
-        {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage},
-        {"RGBA": np.ascontiguousarray(x.astype(np.float16))},
-    ) as o:
-        o.write(path + ".part")
+    exr.write(path + ".part", {"RGBA": np.ascontiguousarray(x.astype(np.float16))})
     os.replace(path + ".part", path)
 
 def waiting(js: list[Future[None]]) -> list[Future[None]]:

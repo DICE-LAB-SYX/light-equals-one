@@ -9,10 +9,10 @@ from char.lib import facedraw
 from char.lib.facedraw import Line, Place
 from common import bl
 from common.bl import driver, fill, layer, plug, setup, tree
+from common.drawing import skia
 from common.kinds import F64
 
 import numpy as np
-import skia
 
 if TYPE_CHECKING:
     from char.lib.rig import Ctx

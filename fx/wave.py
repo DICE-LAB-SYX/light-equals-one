@@ -6,12 +6,12 @@ import math
 import os
 from typing import Final, final
 
+from common.gpu import wp
 from common.kinds import F32, F64, Floats, Row
 from fx import wave_shape
 from fx.core import DEV, vec3, vec4
 
 import numpy as np
-import warp as wp
 
 vec2 = wp.vec2f
 # how close together the points of the section lie, from its back (0) over the tip of the lip (9) to the flat water (19)
@@ -206,10 +206,10 @@ class Breaker:
         self.ab: F64 = np.maximum(seg[:, jc : jc + 1] - seg, 0)
 
         def dev(a: F64) -> wp.array2d[float]:
-            return wp.array(a.astype("f4"), dtype=float, device=DEV)
+            return wp.array2d(a.astype("f4"), dtype=float, device=DEV)
 
         # the same on the graphics card
-        self.g_st: wp.array2d[wp.vec2f] = wp.array(self.st.astype("f4"), dtype=vec2, device=DEV)
+        self.g_st: wp.array2d[wp.vec2f] = wp.array2d(self.st.astype("f4"), dtype=vec2, device=DEV)
         self.g_u: wp.array[float] = wp.array(self.arc.astype("f4"), dtype=float, device=DEV)
         self.g_ab: wp.array2d[float] = dev(self.ab)
         self.g_af: wp.array2d[float] = dev(self.af)

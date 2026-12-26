@@ -7,6 +7,7 @@ import sys
 import time
 from typing import Final, NamedTuple
 
+from common.gpu import wp
 from common.kinds import F32, F64
 from common.opts import opt
 from common.say import say
@@ -32,7 +33,6 @@ from fx.core import (
 )
 
 import numpy as np
-import warp as wp
 
 vec2 = wp.vec2f
 # how fast the two wings part behind the point of the gust (per second): it splits the water like a bow, in a V

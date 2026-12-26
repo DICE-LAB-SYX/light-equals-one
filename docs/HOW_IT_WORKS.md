@@ -93,4 +93,4 @@ S07 的刻字用的是 Windows 上随 Office 安装的 Copperplate Gothic Bold�
 
 ## 换一首音乐
 
-`tools/music/` 里的三个脚本从音频量出节拍和响度，写成 `audio/drive.json`。`librosa` 和 `soundfile` 在依赖组 `music` 里；分轨由 `uvx demucs` 单独运行，项目环境里不装 PyTorch。镜头的切点写死在 `comp/film.py` 的 `SHOTS` 里，按 128 BPM 排的。
+`tools/music/` 里的三个脚本从音频量出节拍和响度，写成 `audio/drive.json`。`librosa` 在依赖组 `music` 里；分轨由 `uvx demucs` 单独运行，项目环境里不装 PyTorch。镜头的切点写死在 `comp/film.py` 的 `SHOTS` 里，按 128 BPM 排的。

@@ -5,14 +5,14 @@ from dataclasses import dataclass
 import math
 from typing import final
 
-from common.kinds import F32, F64, Row
+from common.gpu import wp
+from common.kinds import F32, F64, Row, f32
 from fx import plan11
 from fx.core import DEV, Cam, Drops, Light, Rgb, hg, mat44, tri, vec3, vec4
 from fx.crown import Flown, billow, fbm, tri4
 from fx.wave import Breaker
 
 import numpy as np
-import warp as wp
 
 type Pair = tuple[F64, F64]
 # how much of the light arrives at places x, y, z
@@ -353,8 +353,8 @@ class Froth:
         q = np.array(wind, float)
         b.wind = vec3(*map(float, q / np.linalg.norm(q)))
         o: wp.array2d[wp.vec4f] = wp.zeros((cam.height, cam.width), dtype=vec4, device=DEV)
-        zw: wp.array2d[float] = wp.array(np.full((cam.height, cam.width), 1e9, "f4"), dtype=float, device=DEV)
-        zz: wp.array2d[float] = wp.array(np.nan_to_num(zs, nan=1e9, posinf=1e9).astype("f4"), dtype=float, device=DEV)
+        zw: wp.array2d[float] = wp.array2d(np.full((cam.height, cam.width), 1e9, "f4"), dtype=float, device=DEV)
+        zz: wp.array2d[float] = wp.array2d(np.nan_to_num(zs, nan=1e9, posinf=1e9).astype("f4"), dtype=float, device=DEV)
         _ = wp.launch(
             _see,
             dim=(cam.height, cam.width),
@@ -380,7 +380,7 @@ def lens(a: F32, r: float) -> F32:
     n = math.ceil(r) + 1
     y, x = np.mgrid[-n : n + 1, -n : n + 1]
     k = np.clip(r + 0.5 - np.hypot(x, y), 0, 1)
-    return cv2.filter2D(a, -1, k / k.sum(), borderType=cv2.BORDER_REPLICATE)
+    return f32(cv2.filter2D(a, -1, k / k.sum(), borderType=cv2.BORDER_REPLICATE))
 
 def before(z8: wp.array3d[float], z: float) -> F32:
     """share of every pixel in which nothing stands nearer than z (Canvas.coarse: eight depths per pixel, smeared by

@@ -4,7 +4,7 @@ import math
 import os
 from typing import Final, NamedTuple
 
-from common.kinds import F32, U8
+from common.kinds import F32, U8, f32
 from comp import film
 from comp.engine import Engine, read_exr
 from comp.looks import params
@@ -59,7 +59,7 @@ def _picture(engine: Engine, i: int) -> Phase:
     stick[y + m.shape[0] - 2 :] = 0
     a = np.maximum(np.maximum(cv2.dilate(a, np.ones((3, 3), "u1")), near * np.clip((d - 26) / 50, 0, 1)), stick)
     # what the brush, the wobble and the glow of the baton add outside her outline comes along
-    return Phase(im, cv2.GaussianBlur(a, (0, 0), 0.9 * s), y, y + m.shape[0])
+    return Phase(im, f32(cv2.GaussianBlur(a, (0, 0), 0.9 * s)), y, y + m.shape[0])
 
 def ramp(t: int) -> float:
     """0..1: how far the old picture has moved; it sets out gently, so that on the cut itself only the way of drawing
@@ -86,7 +86,7 @@ def layer(engine: Engine, f: int, her: float = 0.565) -> U8 | None:
         ms = np.array([[s, 0, cx + dx - s * cx], [0, s, y1 - s * y1]], "f4")
         u = min(1.0, (f - CUT[i]) / 6.0)
         a: F32 = (
-            cv2.warpAffine(alpha, ms, (w, h), flags=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+            f32(cv2.warpAffine(alpha, ms, (w, h), flags=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR))
             * lerp(OP, r)
             * (u * u * (3 - 2 * u))
         )

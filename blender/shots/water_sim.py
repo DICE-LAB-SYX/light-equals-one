@@ -9,6 +9,7 @@ import sys
 import time
 from typing import Final, final
 
+from common import exr
 from common.kinds import F32, F64, U8
 from common.say import say
 
@@ -157,7 +158,6 @@ def advect(
             ns[j, i] = q + dt * 24 * src * 0.16 + (base[j, i] - q) * 0.012
 
 def main(plan: Plan, out: str) -> None:
-    import OpenEXR
     import cv2
 
     os.makedirs(out, exist_ok=True)
@@ -243,9 +243,7 @@ def main(plan: Plan, out: str) -> None:
         if f >= f0:
             b = cv2.resize(m, (NX, NY), interpolation=cv2.INTER_LINEAR)
             img = np.stack([h * keep, f_all * (1 - 0.95 * calm) * fade, b], -1)[::-1].astype(np.float16)
-            OpenEXR.File(
-                {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}, {"RGB": img.copy()}
-            ).write(f"{out}/{f:04d}.exr")
+            exr.write(f"{out}/{f:04d}.exr", {"RGB": img.copy()})
     say(
         f"water {f0}-{f1} {NX}x{NY} {time.time() - t0:.1f}s ",
         f"height max {np.abs(h).max():.2f}  mist {m.min():.2f}..{m.max():.2f}",

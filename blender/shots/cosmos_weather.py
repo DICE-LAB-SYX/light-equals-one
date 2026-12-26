@@ -4,11 +4,11 @@ import math
 import time
 from typing import NamedTuple
 
+from common.gpu import wp
 from common.kinds import F32, Point
 from common.say import say
 
 import numpy as np
-import warp as wp
 
 wp.config.quiet = True
 

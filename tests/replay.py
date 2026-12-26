@@ -7,11 +7,10 @@ import sys
 from typing import Final
 from unittest.mock import patch
 
+from common.drawing import skia
 from comp import script_text, type as lettering
 from tests.clock import FRAMES
 from tests.records import Glyphs, Piece, Replay
-
-import skia
 
 LAYERS: Final[tuple[tuple[str, Callable[[int], bool], Callable[[skia.Canvas, int], None]], ...]] = (
     ("over", script_text.has_over, script_text.draw_over),

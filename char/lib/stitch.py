@@ -747,7 +747,7 @@ def sources(*files: str) -> str:
 
 def _filled(x: F64, y: F64, w: int, h: int) -> F32:
     """mask of a closed polygon, pixel coordinates"""
-    import skia
+    from common.drawing import skia
 
     q = skia.Path()
     _ = q.moveTo(float(x[0]), float(y[0]))

@@ -7,11 +7,13 @@ import math
 import os
 import sys
 import time
-from typing import Final, NamedTuple, final
+from typing import Final, NamedTuple, Protocol, cast, final
 
-from common.kinds import F32, F64, Bools, Floats, Ints
+from common import gl
+from common.kinds import F32, F64, Bools, Floats, Ints, f32
 from common.opts import opt
 from common.say import say
+from common.untyped import module
 
 from PIL import Image, ImageDraw
 import cv2
@@ -247,7 +249,7 @@ class Brush:
             return z, z
         vb = self.c.buffer(np.concatenate(vs).tobytes())
         ib = self.c.buffer(np.concatenate(i_all).astype("u4").tobytes())
-        va = self.c.vertex_array(self.p, [(vb, "2f 4f 4f 4f 2f", "p", "a", "b", "c", "d")], ib)
+        va = gl.vertex_array(self.c, self.p, [(vb, "2f 4f 4f 4f 2f", "p", "a", "b", "c", "d")], ib)
         t = self.c.texture((self.width, self.height), 4, dtype="f4")
         f = self.c.framebuffer([t])
         self.paper.use(0)
@@ -431,7 +433,7 @@ def ss(a: float | Floats, b: float | Floats, x: float | Floats) -> F64:
     return t * t * (3 - 2 * t)
 
 def blur(a: Floats, s: float) -> Floats:
-    return cv2.GaussianBlur(a.astype("f4"), (0, 0), s) if s > 0.3 else a
+    return f32(cv2.GaussianBlur(a.astype("f4"), (0, 0), s)) if s > 0.3 else a
 
 @nb.njit(parallel=True, cache=True)
 def edge_dist(dep: F32, jump: float) -> tuple[F32, F32]:
@@ -1026,12 +1028,16 @@ SCROLL: Final[dict[str, Painting]] = {
     ),
 }
 
+class _Paths(Protocol):
+    def find_costs(self, starts: list[tuple[int, int]]) -> tuple[Floats, Ints]: ...
+
+class _Graph(Protocol):
+    def MCP_Geometric(self, costs: Floats) -> _Paths: ...
+
 def travel(speed: Floats, seedmask: Bools) -> F32:
     """time ink needs to creep from the stroke into wet paper: Dijkstra over a field of fibres"""
-    from skimage.graph import MCP_Geometric
-
     ys, xs = np.nonzero(seedmask)
-    m = MCP_Geometric(1.0 / np.maximum(speed, 1e-3))
+    m = cast(_Graph, module("skimage.graph")).MCP_Geometric(1.0 / np.maximum(speed, 1e-3))
     st = list(zip(ys[::3], xs[::3]))
     c, _trace = m.find_costs(st)
     return c.astype("f4")

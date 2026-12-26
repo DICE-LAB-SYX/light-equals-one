@@ -4,11 +4,11 @@ import functools
 import re
 from typing import Final, Literal, NamedTuple
 
+from common.drawing import skia
 from common.kinds import U8
 from common.paths import ROOT
 
 import numpy as np
-import skia
 
 type Colour = tuple[int, int, int]
 type Align = Literal["l", "c", "r"]

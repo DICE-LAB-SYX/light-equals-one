@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 if TYPE_CHECKING:
     from mathutils import Vector
@@ -25,6 +25,14 @@ type Point = tuple[float, float, float]
 # how far the three joints of a finger bend and how far it spreads, in degrees; {finger: ...} makes a hand
 type Bend = tuple[float, float, float, float]
 type Fingers = Mapping[str, Bend]
+
+def f32(a: ArrayLike) -> F32:
+    """What a library hands back without saying its kind, e.g. a picture of cv2; not copied if it is float32 already."""
+    return np.asarray(a, np.float32)
+
+def like[K: np.generic](made: ArrayLike, a: NDArray[K]) -> NDArray[K]:
+    """A picture made out of `a`: cv2 keeps the kind of the numbers, but does not say so."""
+    return np.asarray(made, a.dtype)
 
 def xyz(v: Vec) -> Point:
     """The three numbers of a point, however it is kept."""

@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Final, final
 
+from common.gpu import wp
 from common.kinds import F32, F64, Bools, Floats, Ints
 from common.opts import opt
 from common.say import say
@@ -19,7 +20,6 @@ from fx.froth import Pair, clusters
 from fx.wave import Breaker, Skin, Water, dump, stand
 
 import numpy as np
-import warp as wp
 
 type Spot = tuple[float, float, float]
 type Kick = Callable[[np.random.Generator, int], F64]
@@ -1148,7 +1148,7 @@ def run(cut: str, fr: set[int], pct: int, n: float, prev: str, out: str) -> None
             return bs.gpu(f)[0]
         p, at = bs.sheet(f)
         _ = cleave(bs, p, at, int(f))
-        return wp.array(p.astype("f4"), dtype=vec3, device=DEV)
+        return wp.array2d(p.astype("f4"), dtype=vec3, device=DEV)
 
     for f in range(a - 60 if cut != "D" else a - 34, b + 1):
         p0 = points(f)

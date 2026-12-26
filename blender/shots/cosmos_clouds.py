@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Final
 from blender.lib import gpuslot
 from blender.shots import cosmos_stars, empire_sky, pull
 from blender.shots.cloud_kit import Detail, Heads, Veil
-from common.kinds import F32, F64, U8, Floats, Point, xyz
+from common import exr
+from common.kinds import F32, F64, U8, Floats, Point, f32, like, xyz
 from common.opts import opt
 from common.paths import ROOT
 from common.say import say
@@ -232,14 +233,9 @@ def plate_dir() -> str:
     return f"{CACHE}/weather_{VER}_way_{k}" + (f"_{WIDTH}" if WIDTH != 1920 else "")
 
 def write(p: str, im: Floats) -> None:
-    import OpenEXR
-
     ch = "RGBA" if im.shape[2] == 4 else "RGB"
     tmp = p + f".{os.getpid()}.tmp"
-    OpenEXR.File(
-        {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage},
-        {ch: np.ascontiguousarray(im.astype(np.float16))},
-    ).write(tmp)
+    exr.write(tmp, {ch: np.ascontiguousarray(im.astype(np.float16))})
     os.replace(tmp, p)
 
 # the pictures are traced a little wider than the frame, so that the blur of the move has something to take from
@@ -290,8 +286,6 @@ def plates(
     (cosmos_stars.smear), for as long as pull.shutter says. Another exposure costs a second, not a new trace. ws: a
     function that makes the World when it is needed.
     (Six traced moments added up are not enough: with the fast pull they show as six edges.)"""
-    import OpenEXR
-
     d = plate_dir()
     os.makedirs(d + "/sharp", exist_ok=True)
     w2 = round(w * WIDE / 16) * 16
@@ -325,8 +319,8 @@ def plates(
             write(q[1], np.dstack([s_] * 3))
             say(f"way {f} traced {time.time() - t:.1f} s")
         cs, s_ = (
-            OpenEXR.File(q[0]).channels()["RGBA"].pixels.astype("f4"),
-            OpenEXR.File(q[1]).channels()["RGB"].pixels[..., :1].astype("f4") * 0.52,
+            exr.joined(q[0])["RGBA"].astype("f4"),
+            exr.joined(q[1])["RGB"][..., :1].astype("f4") * 0.52,
         )
         cs = cosmos_stars.bell(cs, *cosmos_stars.in_air(f, 1.5))[y0 : y0 + h, x0 : x0 + w]
         sa = cosmos_stars.bell(s_, *cosmos_stars.in_air(f, 0.0)).reshape(h2, w2)[y0 : y0 + h, x0 : x0 + w]
@@ -367,7 +361,7 @@ def inner(w: World, ms: Weather, spp: int = 64) -> None:
     y = (0.5 - rho[:, None] * np.cos(ph)[None] / half * 0.5) * ns - 0.5
 
     def g(a: Floats) -> F32:
-        return cv2.remap(a.astype("f4"), x.astype("f4"), y.astype("f4"), cv2.INTER_LINEAR)
+        return f32(cv2.remap(a.astype("f4"), x.astype("f4"), y.astype("f4"), cv2.INTER_LINEAR))
 
     k = np.clip((RING - rho) / 3.0, 0, 1)[:, None]
     ts = g(ts)
@@ -416,7 +410,8 @@ def lookup(arr: F32, ws: float, w: int = 960, h: int = 540) -> F32:
     u = (np.arctan2(xs, ys) + math.pi) / dl - 0.5
     v = (np.log(rho) - math.log(RHO0)) / dl - 0.5
     ps = np.concatenate([arr, arr[:, :4]], 1)
-    return cv2.remap(ps, (u % n).astype("f4"), np.clip(v, 0, arr.shape[0] - 1).astype("f4"), cv2.INTER_LINEAR)
+    v = np.clip(v, 0, arr.shape[0] - 1)
+    return like(cv2.remap(ps, (u % n).astype("f4"), v.astype("f4"), cv2.INTER_LINEAR), ps)
 
 def view(m: Weather, ws: float, el: float = 22.0, w: int = 960) -> Floats:
     """the map as a picture from straight above, ws km wide, with the sun at the height el"""

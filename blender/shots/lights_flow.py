@@ -8,6 +8,7 @@ import sys
 from typing import TYPE_CHECKING, Final, NamedTuple, final, overload
 
 from blender.lib import gpuslot
+from common import exr
 from common.kinds import F32, F64, Bools, Ints, Point
 from common.paths import ROOT
 from common.say import say
@@ -18,7 +19,7 @@ from scipy.signal import fftconvolve
 from scipy.spatial import cKDTree
 
 if TYPE_CHECKING:
-    import warp as wp
+    from common.gpu import wp
 
 N: Final[int] = 10240
 D: Final[float] = 0.93
@@ -361,7 +362,7 @@ BODY: Final[tuple[float, float]] = (0.415, 0.150)
 def _ground() -> wp.Kernel[...]:
     """the light of the lamps on the sand among the people, worked out on the graphics card. A lamp hangs 2.25 m high,
     a person is 1.7 m tall: whoever stands nearer than three quarters of the way to a lamp hides it"""
-    import warp as wp
+    from common.gpu import wp
 
     wp.config.quiet = True
     wp.init()
@@ -437,8 +438,7 @@ def build(d: str, f0: int = START - 2, f1: int = 1736, frames: Collection[int] |
     """everything the second picture reads: where every lamp is and how bright, who looks where (points.pc2 is made
     from it by S19.py), and pictures of light, one of each per frame: land (coarse, all of it), m = mist over it, and
     ground (fine, with shadows; g = on the sand, h = at the height of the heads)"""
-    import OpenEXR
-    import warp as wp
+    from common.gpu import wp
 
     if os.path.exists(d + "/ok"):
         return d
@@ -462,10 +462,8 @@ def build(d: str, f0: int = START - 2, f1: int = 1736, frames: Collection[int] |
     r0 = 13.0
     lg, bg = [wp.HashGrid(128, 320, 1, device=dev) for _ in "12"]
 
-    def exr(p: str, a: F64) -> None:
-        OpenEXR.File(
-            {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}, {"RGB": a.astype("f2")}
-        ).write(p)
+    def picture(p: str, a: F64) -> None:
+        exr.write(p, {"RGB": a.astype("f2")})
 
     col = tint(fs.hue) / tint(np.zeros(1))
     grid: F64 = np.mgrid[-240:241, -240:241] * K
@@ -526,10 +524,10 @@ def build(d: str, f0: int = START - 2, f1: int = 1736, frames: Collection[int] |
             + gaussian_filter(m, 13.0, truncate=8) * 0.45 * q
         )
         z: F64 = fftconvolve(m, far, mode="same")
-        exr(f"{d}/{f:04d}.exr", np.stack([g, np.maximum(0, z) / n0, 0 * g], -1))
-        exr(f"{d}/m{f:04d}.exr", mist(m))
-        exr(f"{d}/g{f:04d}.exr", es / n0)
-        exr(f"{d}/h{f:04d}.exr", np.repeat((gs / n0)[..., None], 3, 2))
+        picture(f"{d}/{f:04d}.exr", np.stack([g, np.maximum(0, z) / n0, 0 * g], -1))
+        picture(f"{d}/m{f:04d}.exr", mist(m))
+        picture(f"{d}/g{f:04d}.exr", es / n0)
+        picture(f"{d}/h{f:04d}.exr", np.repeat((gs / n0)[..., None], 3, 2))
     if frames is None:
         _ = open(d + "/ok", "w").write("1")
     say("flow", d)

@@ -23,7 +23,7 @@ from typing import Final, NamedTuple, final
 
 from blender.lib import gpuslot
 from common import programs
-from common.kinds import F32, U8, Ints
+from common.kinds import F32, U8, Ints, like
 from common.paths import PYTHON, ROOT
 from common.size import FILM, HEIGHT, WIDTH
 from comp import film, render
@@ -214,7 +214,7 @@ def _make(e: Engine, q: render.Loaded) -> Plate:
     y = oc = np.zeros((0, 0, 4), "u1")
     small = np.zeros((SMALL[1], SMALL[0], 4), "u1")
     if o is not None:
-        small = cv2.resize(o, SMALL, interpolation=cv2.INTER_AREA)
+        small = like(cv2.resize(o, SMALL, interpolation=cv2.INTER_AREA), o)
         w = o.any(-1)
         r, c = np.flatnonzero(w.any(1)), np.flatnonzero(w.any(0))
         if len(r):
@@ -222,7 +222,7 @@ def _make(e: Engine, q: render.Loaded) -> Plate:
             s = np.s_[box[0] : box[1], box[2] : box[3]]
             y = np.array(e.process(q.frame, p, o, seed=q.f)[s])
             oc = o[s]
-    return Plate(x=x, o=oc, y=y, box=box, p=cv2.resize(x, SMALL, interpolation=cv2.INTER_AREA), q=small)
+    return Plate(x=x, o=oc, y=y, box=box, p=like(cv2.resize(x, SMALL, interpolation=cv2.INTER_AREA), x), q=small)
 
 def _save(f: int, q: Plate) -> None:
     p = f"{D}/{f:04d}"

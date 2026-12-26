@@ -10,7 +10,7 @@ import sys
 import time
 from typing import TYPE_CHECKING, Final, final
 
-from common import bl
+from common import bl, exr
 from common.bl import material_cycles, setup
 from common.kinds import F32, F64, U8, Floats, Ints, Point
 from common.paths import ROOT
@@ -320,13 +320,8 @@ def _sig(names: Sequence[str]) -> str:
     return hashlib.md5((made + repr([(n, KINDS[n]) for n in names])).encode()).hexdigest()[:8]
 
 def write_exr(path: str, a: Floats) -> None:
-    import OpenEXR
-
     t = f"{path}.{os.getpid()}.tmp"
-    OpenEXR.File(
-        {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage},
-        {"RGBA": np.ascontiguousarray(a.astype("f2"))},
-    ).write(t)
+    exr.write(t, {"RGBA": np.ascontiguousarray(a.astype("f2"))})
     try:
         os.replace(t, path)
     except OSError:

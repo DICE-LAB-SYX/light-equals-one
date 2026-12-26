@@ -13,7 +13,7 @@ import time
 from typing import Final, NamedTuple, final
 
 from common import programs
-from common.kinds import F32, U8
+from common.kinds import F32, U8, f32, like
 from common.say import say
 from common.size import HEIGHT, WIDTH
 from comp import film, ghosts, script_text
@@ -92,7 +92,7 @@ def load(f: int, w: int = WIDTH, h: int = HEIGHT, path: str | None = None, prev:
             k[pad : pad + mm.shape[0]] = 1 - mm[: b.shape[0]]
         o = _laid_behind(b, k, o)
     if o is not None and o.shape[:2] != (h, w):
-        o = cv2.resize(o, (w, h), interpolation=cv2.INTER_AREA)
+        o = like(cv2.resize(o, (w, h), interpolation=cv2.INTER_AREA), o)
     return Loaded(f, sid, frame, o, ok)
 
 def look(f: int, sid: str) -> Finish:
@@ -114,7 +114,7 @@ def guarded(f: int, g: F32 | None) -> bool:
 def calm(im: U8, g: F32, o: U8 | None) -> U8:
     """flash guard: slow local gain g, laid under the lettering o"""
     h, w = im.shape[:2]
-    gain = cv2.resize(np.asarray(np.power(g, 1 / 2.2), "f4"), (w, h), interpolation=cv2.INTER_CUBIC)
+    gain = f32(cv2.resize(np.asarray(np.power(g, 1 / 2.2), "f4"), (w, h), interpolation=cv2.INTER_CUBIC))
     x: F32 = np.clip(im.astype("f4") * gain[..., None], 0, 255)
     if o is not None:
         x = np.asarray(x * (1 - o[..., 3:].astype("f4") / 255) + o[..., :3], "f4")

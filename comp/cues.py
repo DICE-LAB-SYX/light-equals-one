@@ -8,6 +8,7 @@ import math
 import os
 from typing import Final, NamedTuple, final
 
+from common.drawing import skia
 from comp.type import (
     BAR_H,
     EMB,
@@ -30,8 +31,6 @@ from comp.type import (
     put,
     written,
 )
-
-import skia
 
 CX: Final[float] = W / 2
 CY: Final[float] = H / 2

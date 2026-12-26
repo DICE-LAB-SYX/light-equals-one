@@ -11,7 +11,8 @@ import time
 from typing import Final
 
 from blender.shots.once import once
-from common.kinds import F32, F64, Bools, Floats
+from common import exr
+from common.kinds import F32, F64, Bools, Floats, like
 from common.paths import ROOT
 from common.say import say
 
@@ -76,9 +77,8 @@ def warp(tile: Floats, dx: Floats, dy: Floats) -> Floats:
 
     n, m = tile.shape[1], tile.shape[0]
     x, y = np.meshgrid(np.arange(n, dtype="f4"), np.arange(m, dtype="f4"))
-    return cv2.remap(
-        tile, (x + dx.astype("f4")) % n, (y + dy.astype("f4")) % m, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP
-    )
+    x, y = (x + dx.astype("f4")) % n, (y + dy.astype("f4")) % m
+    return like(cv2.remap(tile, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP), tile)
 
 def blur(tile: Floats, s: float) -> Floats:
     from scipy.ndimage import gaussian_filter
@@ -123,13 +123,10 @@ def stamp(hs: F32, x: F64, y: F64, rx: F64, ry: F64, rot: F64, dep: F64, wob: F3
 
 def save(n: str, *ch: Floats | Bools) -> None:
     """four float channels -> half float EXR, bottom row first as Blender's v axis (row 0 of the arrays is v=0)"""
-    import OpenEXR
-
     a_all = np.stack([np.asarray(c, "f4") for c in ch], -1)[::-1].astype("f2")
     p = path(n)
     t = p + ".tmp.exr"
-    with OpenEXR.File({"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}, {"RGBA": a_all}) as f:
-        f.write(t)
+    exr.write(t, {"RGBA": a_all})
     os.replace(t, p)
     say(
         "nave_tex",
@@ -520,13 +517,12 @@ PAINTERS: Final[dict[str, Callable[[], None]]] = {
 
 def look(names: list[str]) -> None:
     """previews next to the cache, for the eye"""
-    import OpenEXR
     from PIL import Image
 
     o = ROOT + "/cache/look/nave/tex"
     os.makedirs(o, exist_ok=True)
     for n in names:
-        a_all = OpenEXR.File(path(n)).channels()["RGBA"].pixels.astype("f4")
+        a_all = exr.joined(path(n))["RGBA"].astype("f4")
         say(n, a_all.shape)
         h, w = min(1000, a_all.shape[0]), min(1000, a_all.shape[1])
         cs: list[F64] = []

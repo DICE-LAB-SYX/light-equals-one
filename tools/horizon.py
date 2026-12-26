@@ -3,10 +3,10 @@ from __future__ import annotations
 import os
 from typing import Final
 
+from common import exr
 from common.paths import ROOT
 from common.say import say
 
-import OpenEXR
 import numpy as np
 
 # S20: three kilometres away, at the horizon, the floor is still paper when the sky above is already night, which leaves
@@ -15,10 +15,8 @@ FRAMES: Final[tuple[int, ...]] = (1791, 1792, 1793)
 
 def _repaired(path: str, new: str) -> tuple[int, int]:
     """write the repaired picture to `new` -> (how many columns were changed, parts of the file)"""
-    picture = OpenEXR.File(path, separate_channels=True)
-    ch: dict[str, OpenEXR.Channel] = {}
-    for part in picture.parts:
-        ch.update(part.channels)
+    picture = exr.opened(path)
+    ch = {n: c for part in picture.parts for n, c in part.channels.items()}
     z = next(np.asarray(c.pixels) for n, c in ch.items() if n.endswith(("Depth.Z", "Depth.V")))
     far = (z > 1200) & (z < 1e9)
     n = 0

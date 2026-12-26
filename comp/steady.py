@@ -9,13 +9,13 @@ import sys
 import time
 from typing import Final, NamedTuple, final
 
-from common.kinds import F32, F64, U8, Floats
+from common import exr
+from common.kinds import F32, F64, U8, Floats, f32
 from common.paths import ROOT
 from common.say import say
 from comp import film
 from comp.engine import read_exr
 
-import OpenEXR
 import cv2
 import numpy as np
 
@@ -65,9 +65,9 @@ class Set:
             z = np.clip(np.nan_to_num(depth, nan=1e6, posinf=1e6), 0.01, 1e6)
             self.views[f] = View(
                 c=c,
-                matte=cv2.dilate(m, np.ones((5, 5), "u1")),
-                z=cv2.medianBlur(z, 5),
-                soft=cv2.GaussianBlur(tone(c), (0, 0), 2.6 * max(1.0, c.shape[1] / 1920)),
+                matte=f32(cv2.dilate(m, np.ones((5, 5), "u1"))),
+                z=f32(cv2.medianBlur(z, 5)),
+                soft=f32(cv2.GaussianBlur(tone(c), (0, 0), 2.6 * max(1.0, c.shape[1] / 1920))),
             )
             for k in [k for k in self.views if abs(k - f) > self.reach]:
                 del self.views[k]
@@ -204,13 +204,13 @@ def _steadied(ss: Set, f: int, seg: list[int], rad: int) -> tuple[F32, float] | 
             & (cv2.remap(mk, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) < 0.01)
         )
         # the depth pass has one sample per pixel: single wrong ones do not count
-        ok = ins & still & (cv2.medianBlur(ok.astype("u1"), 5) > 0)
+        ok = ins & still & (np.asarray(cv2.medianBlur(np.asarray(ok, np.uint8), 5), np.uint8) > 0)
         if ok.mean() < 0.03:
             continue
-        col = cv2.remap(ck, u, v, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        col = f32(cv2.remap(ck, u, v, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE))
         col: F32 = np.clip(tone(np.maximum(col, 0)), lo, hi)
         col = col / (1 - col)
-        tt = cv2.remap(tk, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        tt = f32(cv2.remap(tk, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE))
         dt = top(np.asarray(np.abs(tt - t0) / sg, "f4"))
         wt = np.where(ok, np.exp(-(dt**2)), 0.0) * (1 - 0.08 * abs(k - f))
         inner = np.where(cv2.erode(ok.astype("u1"), np.ones((3, 3), "u1")) > 0, wt, 0).astype("f4")
@@ -223,7 +223,7 @@ def _steadied(ss: Set, f: int, seg: list[int], rad: int) -> tuple[F32, float] | 
         )
         acc += col * wt[..., None]
         ws += wt
-    g: F32 = np.clip(1 - cv2.GaussianBlur(m0, (0, 0), 1.0), 0, 1)[..., None]
+    g: F32 = np.clip(1 - f32(cv2.GaussianBlur(m0, (0, 0), 1.0)), 0, 1)[..., None]
     return np.asarray(acc / ws[..., None] * g + c0 * (1 - g), "f4"), float((ws * (1 + l0 * 2)).mean())
 
 def run(job: Job) -> Done:
@@ -242,9 +242,7 @@ def run(job: Job) -> Done:
         out, frames = made
         os.makedirs(os.path.dirname(o), exist_ok=True)
         q = o + f".{os.getpid()}.tmp.exr"
-        OpenEXR.File(
-            {"compression": OpenEXR.PIZ_COMPRESSION, "type": OpenEXR.scanlineimage}, {"RGB": out.astype("f2")}
-        ).write(q)
+        exr.write(q, {"RGB": out.astype("f2")}, "PIZ")
         os.replace(q, o)
         keep.append(frames)
     return Done(sid, job.piece[0], job.piece[-1], len(keep), round(float(np.mean(keep)), 2) if keep else 0.0)

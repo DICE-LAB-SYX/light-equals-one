@@ -3,13 +3,13 @@ from __future__ import annotations
 import sys
 from typing import Final
 
-from common.kinds import F32, U8, Floats
+from common import exr
+from common.kinds import F32, U8, Floats, like
 from common.paths import ROOT
 from common.say import say
 from comp.engine import Engine, Frame, read_exr
 from comp.looks import params
 
-import OpenEXR
 import cv2
 import numpy as np
 
@@ -28,7 +28,7 @@ def between(lo: float, hi: float, q: Floats) -> Floats:
     return np.clip((q - lo) / (hi - lo), 0, 1)
 
 def soft(a: Floats, sigma: float) -> Floats:
-    return cv2.GaussianBlur(a, (0, 0), sigma)
+    return like(cv2.GaussianBlur(a, (0, 0), sigma), a)
 
 def grey(rgb: U8 | F32) -> Floats:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype("f4")
@@ -40,10 +40,8 @@ def edge(a: Floats) -> Floats:
     return g.max(-1) if g.ndim == 3 else g
 
 def normals(path: str) -> F32:
-    ch: dict[str, OpenEXR.Channel] = {}
-    for part in OpenEXR.File(path, separate_channels=True).parts:
-        ch.update(part.channels)
-    return np.stack([np.asarray(next(ch[c] for c in ch if c.endswith("Normal." + k)).pixels, "f4") for k in "XYZ"], -1)
+    ch = exr.separate(path)
+    return np.stack([np.asarray(next(ch[c] for c in ch if c.endswith("Normal." + k)), "f4") for k in "XYZ"], -1)
 
 def graded(final: Frame, f: int) -> U8:
     """the finished picture, as the film shows it, but without the edges of the lens"""
